@@ -255,6 +255,16 @@ class MbzAda(Backend):
 class MbzCpu(Backend):
     name, gpu = "mbz_cpu", False
 
+    def can_take(self, info):
+        """FEM has priority on mbz CPUs (user, 2026-12-15): while FEM jobs wait in Slurm, CFD goes to GPUs.
+        FEM = any job of the user that is not CFD (names cfdq-*, of-*)."""
+        try:
+            rows = sh("squeue -h -u $USER -t PD -o '%j'", check=False).split()
+        except Exception:
+            return False
+        fem = [j for j in rows if not j.startswith(("cfdq-", "of-"))]
+        return not fem
+
     def submit(self, case, name):
         w = Path(MBZ_CPU_DIR); w.mkdir(parents=True, exist_ok=True)
         shutil.copy(case, w / case.name)
