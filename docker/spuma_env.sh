@@ -7,3 +7,5 @@ export PATH=$(echo "$PATH" | tr : '\n' | grep -v hpc_sdk | paste -sd:)
 export FOAM_SIGFPE=false have_cuda=true
 . /opt/spuma/etc/bashrc WM_COMPILER=Nvidia WM_MPLIB=SYSTEMOPENMPI 2>/dev/null
 export OMPI_ALLOW_RUN_AS_ROOT=1 OMPI_ALLOW_RUN_AS_ROOT_CONFIRM=1
+# etc/bashrc may add the SDK's HPC-X MPI; Pstream is built against Ubuntu OpenMPI
+export LD_LIBRARY_PATH=$(echo "$LD_LIBRARY_PATH" | tr : '\n' | grep -v hpcx | paste -sd:)
