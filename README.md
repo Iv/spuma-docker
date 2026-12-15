@@ -22,7 +22,7 @@ apptainer pull spuma.sif docker://quai1rol/spuma-gpu:latest
 apptainer exec --nv spuma.sif run_case case.tar.gz
 ```
 
-To run a folder of cases on rented vast.ai GPUs automatically, see [tools/vast](tools/vast/README.md).
+To run a folder of cases on rented vast.ai GPUs automatically, see [VAST_AI.md](VAST_AI.md): setup, case and chain format, measured runs and lessons learned.
 
 ## Build
 
