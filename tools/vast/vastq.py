@@ -33,6 +33,7 @@ API = "https://console.vast.ai/api/v0"
 SSH_OPTS = ["-o", "StrictHostKeyChecking=no", "-o", "UserKnownHostsFile=/dev/null",
             "-o", "BatchMode=yes", "-o", "ConnectTimeout=20", "-o", "ServerAliveInterval=30",
             "-o", "LogLevel=ERROR"]
+IDENT = []
 lock = threading.RLock()
 stop_all = threading.Event()
 
@@ -87,6 +88,7 @@ def search_offers(a, exclude=()):
          "reliability": {"gt": a.min_rel},
          "inet_down": {"gt": a.min_inet},
          "disk_space": {"gte": a.disk},
+         "direct_port_count": {"gte": 1},
          "order": [["dph_total", "asc"]],
          "type": "bid" if a.interruptible else "on-demand",
          "limit": 200}
@@ -115,7 +117,7 @@ def bid_price(a, o):
 
 
 def create_instance(a, o):
-    body = {"image": a.image, "disk": a.disk, "runtype": "ssh", "label": "vastq",
+    body = {"image": a.image, "disk": a.disk, "runtype": "ssh_direct", "label": "vastq",
             "onstart": "touch /root/.no_auto_tmux; mkdir -p /work/q"}
     if a.interruptible:
         body["price"] = o["_price"]
@@ -145,13 +147,13 @@ def destroy_instance(iid):
 
 # ---------------------------------------------------------------- ssh helpers
 def ssh(inst, cmd, timeout=120):
-    r = subprocess.run(["ssh", "-p", str(inst.port), *SSH_OPTS, f"root@{inst.host}", cmd],
+    r = subprocess.run(["ssh", "-p", str(inst.port), *SSH_OPTS, *IDENT, f"root@{inst.host}", cmd],
                        capture_output=True, text=True, timeout=timeout)
     return r.returncode, r.stdout
 
 
 def scp(inst, src, dst, timeout=1800):
-    r = subprocess.run(["scp", "-q", "-P", str(inst.port), *SSH_OPTS, src, dst],
+    r = subprocess.run(["scp", "-q", "-P", str(inst.port), *SSH_OPTS, *IDENT, src, dst],
                        capture_output=True, text=True, timeout=timeout)
     if r.returncode:
         raise RuntimeError(f"scp {src} -> {dst}: {r.stderr.strip()[:200]}")
@@ -240,8 +242,13 @@ class Instance:
             st = i.get("actual_status")
             if st in ("exited", "unknown", "offline"):
                 raise RuntimeError(f"status {st}: {i.get('status_msg')}")
-            if st == "running" and i.get("ssh_host") and i.get("ssh_port"):
-                self.host, self.port = i["ssh_host"], int(i["ssh_port"])
+            ports = i.get("ports") if isinstance(i.get("ports"), dict) else {}
+            direct = (ports.get("22/tcp") or [{}])[0].get("HostPort")
+            if st == "running" and (direct and i.get("public_ipaddr") or i.get("ssh_host")):
+                if direct and i.get("public_ipaddr"):          # ssh_direct: faster than the proxy
+                    self.host, self.port = i["public_ipaddr"], int(direct)
+                else:
+                    self.host, self.port = i["ssh_host"], int(i["ssh_port"])
                 rc, out = ssh(self, "mkdir -p /work/q && touch /root/.no_auto_tmux && "
                                     "which run_case && nvidia-smi --query-gpu=name,driver_version "
                                     "--format=csv,noheader | head -1", timeout=60)
@@ -250,7 +257,9 @@ class Instance:
                         f"{out.strip().splitlines()[-1]}")
                     return
             time.sleep(20)
-        raise RuntimeError(f"not ready after {self.a.boot_timeout} min")
+        if stop_all.is_set():
+            raise RuntimeError("stopped while booting")
+        raise RuntimeError(f"not ready after {self.a.boot_timeout} min (ssh {self.host}:{self.port})")
 
     def run(self):
         try:
@@ -312,7 +321,7 @@ class Instance:
                 rc, out = ssh(self, f"cd /work/q; grep -c '^Time =' {name}/log.simpleFoam 2>/dev/null; "
                                     f"grep ExecutionTime {name}/log.simpleFoam 2>/dev/null | tail -1; "
                                     f"echo ==; tail -3 {name}.out; echo ==; "
-                                    f"pgrep -f 'run_case {r}.tar.gz' >/dev/null && echo ALIVE")
+                                    f"pgrep -f '[r]un_case {r}.tar.gz' >/dev/null && echo ALIVE")  # [r]: not this shell
             except subprocess.TimeoutExpired:
                 rc, out = 255, ""
             if rc == 255:
@@ -343,7 +352,7 @@ class Instance:
                 if sit > self.a.max_sit:
                     self.bad.set()
                     BLACKLIST.add(self.machine)
-                    ssh(self, f"pkill -f 'run_case {r}.tar.gz'; pkill -f simpleFoam")
+                    ssh(self, f"pkill -f '[r]un_case {r}.tar.gz'; pkill -f '[s]impleFoam -pool'")
                     raise RuntimeError(f"too slow: {sit:.2f} s/it > {self.a.max_sit}")
             if time.time() - t_start > self.a.case_timeout * 60:
                 raise RuntimeError(f"timeout {self.a.case_timeout} min")
@@ -394,7 +403,7 @@ def shutdown(*_):
 
 # ---------------------------------------------------------------- main
 def main():
-    global Q, KEY, ACTIVE, DONE_COST, BLACKLIST, ATTEMPTS, SPEED
+    global Q, KEY, ACTIVE, DONE_COST, BLACKLIST, ATTEMPTS, SPEED, IDENT
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("queue")
     p.add_argument("--image", default="quai1rol/spuma-gpu:latest")
@@ -418,10 +427,15 @@ def main():
     p.add_argument("--boot-timeout", type=float, default=20, help="min to wait for an instance")
     p.add_argument("--case-timeout", type=float, default=90, help="min per case")
     p.add_argument("--est-min", type=float, default=12, help="minutes per case, for --dry-run estimate")
+    p.add_argument("--identity", default="~/.ssh/vast",
+                   help="SSH private key registered on vast.ai (used if the file exists)")
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--cleanup", action="store_true")
     a = p.parse_args()
 
+    ident = Path(a.identity).expanduser()
+    if ident.exists():
+        IDENT = ["-i", str(ident), "-o", "IdentitiesOnly=yes"]
     Q = Path(a.queue).resolve()
     for d in ("running", "done", "failed", "results"):
         (Q / d).mkdir(parents=True, exist_ok=True)

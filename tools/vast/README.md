@@ -18,7 +18,7 @@ What it does:
    mkdir -p ~/.config/vastai && (umask 077; cat > ~/.config/vastai/vast_api_key)   # paste, Enter, Ctrl-D
    ```
 
-2. Add the SSH public key of that machine (`~/.ssh/id_ed25519.pub`) to the vast.ai account, on the same page. Keys added later do not reach running instances.
+2. Create a passphrase-less key for the queue, `ssh-keygen -t ed25519 -N "" -f ~/.ssh/vast`, and add `~/.ssh/vast.pub` to the vast.ai account on the same page. vastq uses it by default (`--identity`). Keys added later do not reach running instances.
 
 ## Use
 

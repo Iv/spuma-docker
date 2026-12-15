@@ -15,6 +15,9 @@ ARG NVHPC
 ARG CUDA
 ARG JOBS=16
 ARG GPU_ARCHS="80 86 89"
+# Host CPU target for nvc/nvc++. Their default is the build machine's CPU, so a
+# build on an AVX-512 host crashes with "Illegal instruction" on AVX2-only hosts.
+ARG CPU_TARGET=haswell
 ARG SPUMA_REPO=https://gitlab.hpc.cineca.it/exafoam/spuma.git
 ARG SPUMA_COMMIT=1ff2d45c002b7afb599b9dd8c4c6874666242349
 
@@ -43,6 +46,9 @@ RUN cd /opt/spuma && for p in /tmp/patches/*.patch; do patch -p1 < $p; done \
  && cc=$(for a in ${GPU_ARCHS}; do printf 'cc%s,' $a; done) \
  && sed -i "s/-arch=sm_\$(NVARCH)/${gen}/" wmake/rules/General/cuda \
  && sed -i "s/-gpu=cc\$(NVARCH)/-gpu=${cc}cuda${CUDA}/" wmake/rules/General/Nvidia/c++ \
+ && sed -i "s/^\(c++ARCH *:= -m64\)\$/\1 -tp=${CPU_TARGET}/" wmake/rules/linux64Nvidia/c++ \
+ && sed -i "s/^\(cARCH *:= -m64\)\$/\1 -tp=${CPU_TARGET}/" wmake/rules/linux64Nvidia/c \
+ && grep -n "tp=" wmake/rules/linux64Nvidia/c++ wmake/rules/linux64Nvidia/c \
  && grep -n gencode wmake/rules/General/cuda && grep -n "gpu=cc" wmake/rules/General/Nvidia/c++
 
 # Libraries, then only the applications a steady RANS run needs
@@ -68,8 +74,9 @@ FROM nvcr.io/nvidia/nvhpc:${NVHPC}-runtime-cuda${CUDA}-ubuntu24.04
 ARG NVHPC
 ARG CUDA
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
-      openmpi-bin libopenmpi3t64 zlib1g openssh-client rsync ca-certificates less vim-tiny pigz \
- && rm -rf /var/lib/apt/lists/*
+      openmpi-bin libopenmpi3t64 zlib1g openssh-client openssh-server rsync ca-certificates less vim-tiny pigz \
+ && rm -rf /var/lib/apt/lists/* \
+ && mkdir -p /run/sshd /root/.ssh && chmod 700 /root/.ssh   # vast.ai SSH launch mode needs a working sshd
 COPY --from=build /opt/spuma /opt/spuma
 COPY docker/spuma_env.sh /etc/profile.d/spuma.sh
 COPY docker/run_case.sh /usr/local/bin/run_case
