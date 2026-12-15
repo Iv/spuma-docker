@@ -9,8 +9,12 @@
 #   docker build --build-arg GPU_ARCHS="89" -t spuma-gpu .   # one arch, faster build
 ARG NVHPC=26.9
 ARG CUDA=12.9
+# 26.x ships devel images only as cuda_multi; older SDKs pin one CUDA, e.g.
+#   --build-arg NVHPC=25.3 --build-arg CUDA=12.8 --build-arg DEVEL=cuda12.8
+# (CUDA 12.8 runs natively on driver 570, e.g. clusters with A100 and no newer driver)
+ARG DEVEL=cuda_multi
 
-FROM nvcr.io/nvidia/nvhpc:${NVHPC}-devel-cuda_multi-ubuntu24.04 AS build
+FROM nvcr.io/nvidia/nvhpc:${NVHPC}-devel-${DEVEL}-ubuntu24.04 AS build
 ARG NVHPC
 ARG CUDA
 ARG JOBS=16

@@ -300,6 +300,10 @@ class Instance:
             try:
                 self.run_case(case, gpu)
             except Exception as e:
+                # lost connection (scp/ssh) = the machine, not the case: drop the machine
+                if re.search(r"Connection (refused|reset|closed|timed out)|timed out|No route|lost connection|"
+                             r"Could not resolve|returned non-zero exit status 255", str(e)):
+                    self.bad.set()
                 host_fault = self.bad.is_set() or stop_all.is_set()
                 requeue(case, f"[{self.id}] {e}", count=not host_fault)
                 if host_fault:
