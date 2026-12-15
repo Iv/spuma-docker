@@ -22,6 +22,7 @@ apptainer pull spuma.sif docker://quai1rol/spuma-gpu:latest
 apptainer exec --nv spuma.sif run_case case.tar.gz
 ```
 
+One queue over all backends (ciai A100 and CPU, mbz Ada and CPU, vast.ai): [CFDQ.md](CFDQ.md).
 To run a folder of cases on a Slurm cluster with pyxis/enroot (fetch results, clean up), see [tools/hpc/hpcq.py](tools/hpc/hpcq.py).
 To run a folder of cases on rented vast.ai GPUs automatically, see [VAST_AI.md](VAST_AI.md): setup, case and chain format, measured runs and lessons learned.
 

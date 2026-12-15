@@ -1,0 +1,67 @@
+# cfdq: one queue of CFD cases over all backends
+
+`tools/cfdq/cfdq.py` takes one folder of case archives and sends each case to the backend where it is expected to finish first. It brings every result back to `QUEUE/results/` and cleans up the remote side.
+
+Run it on mbz: it needs docker, Slurm and ssh to ciai. Start it under nohup:
+
+```bash
+python3 -I tools/cfdq/cfdq.py plan   QUEUE                  # where each waiting case would go now (no changes)
+python3 -I tools/cfdq/cfdq.py run    QUEUE [backend options] # the scheduler loop; exits when the queue is empty
+python3 -I tools/cfdq/cfdq.py status QUEUE                  # what runs where, ETA, hours and $ used
+```
+
+## Queue
+
+The queue folder holds:
+
+| Path | What |
+|---|---|
+| `*.tar.gz` | Waiting cases, in `run_case` format: a single case, or a chain with `chain.txt` + `mesh/` + `aoa_X/` (see VAST_AI.md). Write as `.part`, then `mv`. |
+| `NAME.json` | Optional per-case settings, e.g. `{"priority": 1, "deadline": "2026-12-16T09:00", "backends": ["ciai_gpu"], "avoid": ["mbz_cpu"]}`. |
+| `running/`, `done/`, `failed/` | Archives by state. |
+| `results/` | `<name>_result.tar.gz` (postProcessing + logs) plus the job log. |
+| `state.json` | Running cases, so a restarted cfdq picks them up again. |
+| `ledger.csv` | Every finished case: backend, start, end, hours, $, CL/CD of the last step. |
+| `cfdq.log` | The log. |
+
+A lock file stops two cfdq instances from running on the same queue.
+
+## Backends
+
+| Name | What | Slots (option) | Cost |
+|---|---|---|---|
+| `ciai_gpu` | University A100-40GB, Slurm `cscc-gpu-p` + pyxis, image `spuma-gpu_cuda12.8.sqsh` | `--ciai-gpu 2`. The QoS allows 2 running jobs per user, other jobs (hpcq) included. | Free, 96 GPU-h a month (`--ciai-gpu-hours 90`) |
+| `ciai_cpu` | University CPU nodes, `cscc-cpu-p`, 64 ranks, plain OpenFOAM 2412 in `openfoam-2412.sif` | `--ciai-cpu 0` (off). Copy the .sif from mbz `/scratch/users/iv/openfoam/` into the ciai folder first. | Free |
+| `mbz_ada` | mbz RTX 6000 Ada, one case at a time; only if enough GPU memory is free | `--mbz-ada 1` | Free |
+| `mbz_cpu` | mbz Slurm, 32 ranks, nice 5000 | `--mbz-cpu 0` (off) | Free; shares the cluster with FEM |
+| `vast` | Rented RTX 4090s through `vastq.py` (≤ $0.5/h each) | `--vast 0 --vast-budget 0` (off) | Paid |
+
+- **CPU backends** run `docker/run_case_cpu.sh`: same archive format, decomposePar/reconstructPar. They use `system/fvSolution.cpu` if the case has one. Otherwise they convert the GPU fvSolution: twoStage(Sym)GaussSeidel → (sym)GaussSeidel, aDIC → DIC, `useLowerCSR` dropped.
+- **Cleanup on ciai.** The admins asked us not to leave data there. Case, archive, result, job script and log are deleted after every case; only the container images stay. Jobs also remove their enroot scratch in node `/tmp`.
+
+## Placement
+
+Cases are taken by priority, then deadline, chains first.
+
+1. **Run time.** For each eligible backend: cells × iterations × s/it × 0.7. The s/it come from the model below. The 0.7 is because chains and warm starts often converge before `endTime`.
+2. **Finish time.** Run time plus the time the backend's next slot frees up.
+3. **Choice.** The case goes to the earliest free finish. It is submitted only when that backend has a free slot now; otherwise it waits for that slot.
+4. **Paid backend.** `vast` is used only when the case has a deadline that no free backend meets.
+
+s/it = a + b × million cells, measured 2026-12-15 with sparse function objects:
+
+| Backend | a | b | Measured |
+|---|---|---|---|
+| A100 | 0.24 | 0.044 | 3.2 M: 0.38; 5.5 M: 0.48 |
+| RTX 4090 | 0.17 | 0.049 | 3.2 M: 0.33; 5.25 M: 0.43 |
+| RTX 6000 Ada | 0.18 | 0.050 | 3.2 M: 0.33–0.35 |
+| mbz, 32 ranks | — | 0.90 | 3.2 M: 2.86 |
+| ciai, 64 ranks | — | 0.50 | estimate |
+
+Correct the table (`SPEED` in cfdq.py) as new measurements come in.
+
+## Lessons behind the defaults
+
+- **One case per GPU.** Two cases on one card were 20 % (4090) to 2.5× (Ada) slower in total than one at a time.
+- **CUDA version.** The CUDA 12.9 and 12.8 images run equally fast (Ada: 628 s vs 630 s on the same case). The 12.8 image runs on drivers ≥ 570.
+- **No `sacct` on ciai.** GPU time is taken from squeue, from the first time a job is seen RUNNING.
