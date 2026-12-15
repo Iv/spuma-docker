@@ -16,7 +16,7 @@ The job itself removes its enroot scratch in node /tmp.
     ./hpcq.py QUEUE --image cuda12.8 --max-jobs 4
     ./hpcq.py QUEUE --dry-run              # what would be submitted, GPU-hours used so far
 """
-import argparse, csv, json, re, subprocess, sys, tarfile, time
+import argparse, csv, fcntl, json, re, subprocess, sys, tarfile, time
 from pathlib import Path
 
 JOB = r"""#!/bin/bash
@@ -199,6 +199,12 @@ def main():
     for d in ("running", "done", "failed", "results"):
         (Q / d).mkdir(parents=True, exist_ok=True)
     LOG = Q / "hpcq.log"
+    lockf = open(Q / ".hpcq.lock", "w")     # one hpcq per queue
+    try:
+        fcntl.flock(lockf, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        print(f"{Q} is already run by another hpcq: nothing to do here")
+        return
     have_image = bool(rsh(f"test -f {image_path()} && echo ok || true").strip())
     JF = Q / "jobs.json"     # name -> Slurm job id, so a restarted hpcq collects jobs still in Slurm
     jobs = json.loads(JF.read_text()) if JF.exists() else {}
