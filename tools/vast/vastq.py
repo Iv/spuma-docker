@@ -354,11 +354,13 @@ class Instance:
                 checked = True
                 log(f"[{self.id}] gpu{gpu} {name}: {sit:.2f} s/it")
                 SPEED[name] = sit
-                if sit > self.a.max_sit:
+                lim = self.a.max_sit * self.a.per_gpu      # cases sharing a GPU each run slower
+                if sit > lim:
                     self.bad.set()
                     BLACKLIST.add(self.machine)
-                    ssh(self, f"pkill -f '[r]un_case {r}.tar.gz'; pkill -f '[s]impleFoam -pool'")
-                    raise RuntimeError(f"too slow: {sit:.2f} s/it > {self.a.max_sit}")
+                    # run_case was started with setsid: kill its whole process group, not other cases
+                    ssh(self, f"p=$(pgrep -o -f '[r]un_case {r}.tar.gz') && kill -- -$p")
+                    raise RuntimeError(f"too slow: {sit:.2f} s/it > {lim}")
             if time.time() - t_start > self.a.case_timeout * 60:
                 raise RuntimeError(f"timeout {self.a.case_timeout} min")
         res = Q / "results" / f"{name}_result.tar.gz"
