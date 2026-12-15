@@ -113,10 +113,17 @@ def submit(Q, case):
     return jid
 
 
+RUNINFO = {}   # job id -> [first time seen RUNNING, node]
+
+
 def finish(Q, name, jid):
     """Fetch the result, record it, clean the cluster."""
     acct = rsh(f"sacct -nP -X -j {jid} -o State,ElapsedRaw,NodeList 2>/dev/null | head -1 || true").strip()
-    state, elapsed, node = (acct.split("|") + ["", "", ""])[:3] if acct else ("?", "0", "?")
+    state, elapsed, node = (acct.split("|") + ["", "", ""])[:3] if acct else ("", "", "")
+    if not elapsed or not elapsed.isdigit() or int(elapsed) == 0:     # no accounting: squeue observation
+        t0, n = RUNINFO.get(jid, [None, "?"])
+        elapsed, node = str(int(time.time() - t0) if t0 else 0), node or n
+    state = state or "ENDED"
     res = Q / "results" / f"{name}_result.tar.gz"
     ok = True
     try:
@@ -227,7 +234,11 @@ def main():
                 break
             time.sleep(a.poll)
             try:
-                live = set(rsh(f"squeue -h -u $USER -o %i").split())
+                rows = [l.split() for l in rsh(f"squeue -h -u $USER -o '%i %T %N'").splitlines() if l.strip()]
+                live = {r[0] for r in rows}
+                for r in rows:
+                    if len(r) >= 2 and r[1] == "RUNNING" and r[0] not in RUNINFO:
+                        RUNINFO[r[0]] = [time.time(), r[2] if len(r) > 2 else "?"]
             except Exception as e:
                 log(f"squeue: {e}")
                 continue
