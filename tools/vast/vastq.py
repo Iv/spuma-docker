@@ -243,6 +243,9 @@ class Instance:
             st = i.get("actual_status")
             if st in ("exited", "unknown", "offline"):
                 raise RuntimeError(f"status {st}: {i.get('status_msg')}")
+            msg = i.get("status_msg") or ""
+            if "Error response from daemon" in msg and time.time() - self.t0 > 120:
+                raise RuntimeError(f"host docker error: {msg.strip()[:120]}")   # broken host, never comes up
             ports = i.get("ports") if isinstance(i.get("ports"), dict) else {}
             direct = (ports.get("22/tcp") or [{}])[0].get("HostPort")
             if st == "running" and (direct and i.get("public_ipaddr") or i.get("ssh_host")):
@@ -426,7 +429,7 @@ def main():
     p.add_argument("--disk", type=float, default=40, help="GB")
     p.add_argument("--max-sit", type=float, default=0.6,
                    help="drop a host slower than this, s/iteration (one case on one GPU)")
-    p.add_argument("--boot-timeout", type=float, default=20, help="min to wait for an instance")
+    p.add_argument("--boot-timeout", type=float, default=12, help="min to wait for an instance")
     p.add_argument("--case-timeout", type=float, default=90, help="min per case")
     p.add_argument("--est-min", type=float, default=12, help="minutes per case, for --dry-run estimate")
     p.add_argument("--identity", default="~/.ssh/vast",
