@@ -1,0 +1,54 @@
+# Rebuild only the applications of an already built image (libraries stay as they are),
+# e.g. after a patch that touches application main()s only (patches/0002 changes
+# postProcess.H, which is included by the solvers' main and by the postProcess utility).
+# Minutes instead of the full ~3 h build.
+#
+#   docker build -f Dockerfile.appfix --build-arg BASE=spuma-gpu:sm80-86-89-cuda12.8 \
+#     --build-arg NVHPC=25.3 --build-arg CUDA=12.8 --build-arg DEVEL=cuda12.8 -t spuma-gpu:sm80-86-89-cuda12.8 .
+ARG BASE=spuma-gpu:sm80-86-89-cuda12.8
+ARG NVHPC=25.3
+ARG CUDA=12.8
+ARG DEVEL=cuda12.8
+
+FROM ${BASE} AS base
+
+FROM nvcr.io/nvidia/nvhpc:${NVHPC}-devel-${DEVEL}-ubuntu24.04 AS build
+ARG NVHPC
+ARG CUDA
+ARG JOBS=16
+ARG GPU_ARCHS="80 86 89"
+ARG CPU_TARGET=haswell
+ARG SPUMA_REPO=https://gitlab.hpc.cineca.it/exafoam/spuma.git
+ARG SPUMA_COMMIT=1ff2d45c002b7afb599b9dd8c4c6874666242349
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+      git ca-certificates patch flex libfl-dev bison m4 make zlib1g-dev libopenmpi-dev openmpi-bin \
+ && rm -rf /var/lib/apt/lists/*
+ENV N=/opt/nvidia/hpc_sdk/Linux_x86_64/${NVHPC}
+ENV PATH=${N}/cuda/${CUDA}/bin:${N}/compilers/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+    CUDA_HOME=${N}/cuda/${CUDA} \
+    LD_LIBRARY_PATH=${N}/compilers/lib:${N}/cuda/${CUDA}/lib64 \
+    LIBRARY_PATH=${N}/cuda/${CUDA}/lib64 \
+    have_cuda=true FOAM_SIGFPE=false
+COPY --from=base /opt/spuma /opt/spuma
+SHELL ["/bin/bash", "-c"]
+# sources back (the full build deletes src/ and applications/), same patches and rule edits
+RUN git init -q /tmp/s && cd /tmp/s && git remote add origin ${SPUMA_REPO} \
+ && git fetch -q --depth 1 origin ${SPUMA_COMMIT} && git checkout -q FETCH_HEAD \
+ && cp -a src applications /opt/spuma/ && rm -rf /tmp/s
+COPY patches /tmp/patches
+RUN cd /opt/spuma && for p in /tmp/patches/0002*.patch; do patch -p1 < $p; done \
+ && cd /opt/spuma && source etc/bashrc WM_COMPILER=Nvidia WM_MPLIB=SYSTEMOPENMPI \
+ && export WM_NCOMPPROCS=${JOBS} \
+ && (cd src && wmakeLnIncludeAll -j ${JOBS} > /dev/null) \
+ && for a in solvers/incompressible/simpleFoam solvers/incompressible/pimpleFoam \
+             solvers/basic/potentialFoam utilities/postProcessing/postProcess; do \
+        wmake -j ${JOBS} -s applications/$a > /tmp/wmake.log 2>&1 \
+          || { tail -40 /tmp/wmake.log; exit 1; }; done \
+ && ls -la platforms/linux64NvidiaDPInt32Opt/bin
+
+FROM base
+COPY --from=build /opt/spuma/platforms/linux64NvidiaDPInt32Opt/bin/simpleFoam \
+                  /opt/spuma/platforms/linux64NvidiaDPInt32Opt/bin/pimpleFoam \
+                  /opt/spuma/platforms/linux64NvidiaDPInt32Opt/bin/potentialFoam \
+                  /opt/spuma/platforms/linux64NvidiaDPInt32Opt/bin/postProcess \
+                  /opt/spuma/platforms/linux64NvidiaDPInt32Opt/bin/

@@ -10,16 +10,19 @@
 #   docker build -f Dockerfile.slim -t spuma-gpu:slim .
 #   docker build -f Dockerfile.slim --build-arg FULL=spuma-gpu:sm80-86-89 -t spuma-gpu:slim .
 ARG FULL=quai1rol/spuma-gpu:sm80-86-89-cuda12.9
+# lowest driver the toolkit needs natively (12.9: 575, 12.8: 570); below it compat/ is used
+ARG MIN_DRIVER=575
 
 FROM ${FULL} AS full
 # NVHPC runtime (*.so only: OpenACC/CUDA Fortran/C++ runtimes may be dlopen'ed) + CUDA runtime
 RUN N=$(ls -d /opt/nvidia/hpc_sdk/Linux_x86_64/* | tail -1) && C=$(ls -d $N/cuda/1* | tail -1) \
  && mkdir -p /opt/nvrt/lib && cp -aL $N/compilers/lib/*.so* /opt/nvrt/lib/ \
  && cp -aL $C/lib64/libcudart.so* /opt/nvrt/lib/ \
- && mkdir -p /opt/nvrt/compat && cp -a $C/compat/libcuda.so* $C/compat/libnvidia-nvvm.so* /opt/nvrt/compat/ \
+ && mkdir -p /opt/nvrt/compat && { [ ! -d $C/compat ] || cp -a $C/compat/libcuda.so* $C/compat/libnvidia-nvvm.so* /opt/nvrt/compat/; } \
  && du -sh /opt/nvrt/lib
 
 FROM ubuntu:24.04
+ARG MIN_DRIVER
 RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
       openmpi-bin libopenmpi3t64 zlib1g openssh-client openssh-server rsync ca-certificates less vim-tiny pigz \
  && rm -rf /var/lib/apt/lists/* \
@@ -28,6 +31,7 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 ENV NVIDIA_VISIBLE_DEVICES=all NVIDIA_DRIVER_CAPABILITIES=compute,utility
 COPY --from=full /opt/spuma /opt/spuma
 COPY --from=full /opt/nvrt /opt/nvrt
+RUN echo ${MIN_DRIVER} > /opt/nvrt/min_driver
 COPY docker/spuma_env_slim.sh /etc/profile.d/spuma.sh
 COPY docker/run_case.sh /usr/local/bin/run_case
 RUN chmod +x /usr/local/bin/run_case \
