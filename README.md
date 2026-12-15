@@ -45,6 +45,21 @@ Only part of OpenFOAM runs on the GPU in SPUMA (see the SPUMA wiki). For a stead
 - **Supported features:** `kOmegaSST`, the usual wall functions, `freestream*`, `inletOutlet`, `symmetry`, `cyclic`, linearUpwind and limited/corrected schemes all run on the GPU.
 - **Function objects:** `forceCoeffs`, `forces`, `yPlus`, `wallShearStress` and `surfaces` run on the CPU side and work.
 
+### Run function objects sparsely
+
+Function objects run on the host. SPUMA keeps fields in unified memory, so a function object that runs on every SIMPLE iteration pulls data from the device every time. On a 3 M-cell case with `forceCoeffs`, `forces`, `yPlus` and `wallShearStress` all running every iteration, the GPU sat at 0–18 % load. The host thread was at 100 %, and a run took 1.3–1.9 s/it.
+
+Run them less often instead:
+
+```
+forceCoeffs { ... executeControl timeStep; executeInterval 20; writeControl timeStep; writeInterval 20; }
+yPlus       { ... executeControl writeTime; writeControl writeTime; }
+```
+
+Note that `writeControl writeTime` alone still executes the function object on every step. With this change the GPU stays near 99 % load. Two cases on one card then run at about 1.5 s/it each.
+
+`-poolSize` needs headroom over the case size. For example, 3 GB failed on 3 M cells with "No large enough block in memory in pool", and 6 GB was enough.
+
 ## Measured
 
 The test case was a steady incompressible RANS run (`kOmegaSST`, `simpleFoam`) of a paraglider wing cell: 3.2 M cells, converged by `residualControl`.
