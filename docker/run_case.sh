@@ -2,8 +2,8 @@
 # run_case <case.tar.gz|case_dir> [poolGB]
 # Runs simpleFoam on GPU 0. The case must already have a GPU-ready fvSolution
 # (twoStage(Sym)GaussSeidel smoothers). Writes <case>_result.tar.gz next to the input.
+. /etc/profile.d/spuma.sh  # before set -e: OpenFOAM's bashrc has non-zero internal steps
 set -e
-. /etc/profile.d/spuma.sh
 src=${1:?usage: run_case case.tar.gz [poolGB]}
 if [ -f "$src" ]; then
   d=/work/$(basename "$src" .tar.gz); mkdir -p "$d"; tar -xzf "$src" -C "$d" --strip-components=1

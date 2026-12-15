@@ -76,5 +76,6 @@ COPY docker/run_case.sh /usr/local/bin/run_case
 RUN chmod +x /usr/local/bin/run_case \
  && echo '. /etc/profile.d/spuma.sh' >> /etc/bash.bashrc \
  && bash -c '. /etc/profile.d/spuma.sh && which simpleFoam && ! ldd $(which simpleFoam) | grep "not found"'
+RUN mkdir -p /work && chmod 1777 /work
 WORKDIR /work
 CMD ["bash"]
