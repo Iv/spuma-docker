@@ -7,6 +7,14 @@ A Docker image of [SPUMA](https://gitlab.hpc.cineca.it/exafoam/spuma), CINECA's 
 - **Applications:** every SPUMA library, plus `simpleFoam`, `pimpleFoam`, `potentialFoam`, `decomposePar`, `reconstructPar`, `renumberMesh`, `checkMesh`, `postProcess` and `foamDictionary`.
 - **SPUMA version:** pinned to commit `1ff2d45c` (2026-10-01). The image applies one small build fix, `patches/0001-nvcc-compiler-options.patch`, needed by recent nvcc.
 
+## Get the image
+
+```bash
+docker pull quai1rol/spuma-gpu:latest      # = sm86-89-cuda12.9
+```
+
+On vast.ai, use `quai1rol/spuma-gpu:latest` as the image in a template with SSH launch mode.
+
 ## Build
 
 ```bash
@@ -18,7 +26,8 @@ A full build takes 2–3 hours on 16 cores and needs about 25 GB of base images 
 ## Run
 
 ```bash
-docker run --gpus all -it -v $PWD:/work spuma-gpu
+docker run --gpus all -it -v $PWD:/work/cases quai1rol/spuma-gpu
+cd /work/cases
 run_case my_case.tar.gz          # or: run_case my_case_dir [poolGB]
 ```
 
@@ -76,6 +85,8 @@ The test case was a steady incompressible RANS run (`kOmegaSST`, `simpleFoam`) o
 - **24 GB cards:** these fit cases of roughly 15 M cells.
 
 The 3090 and 4090 figures are estimates, not measurements.
+
+The image was checked on the RTX 6000 Ada. At iteration 100 of the same case, all force coefficients matched the native SPUMA build bit for bit.
 
 ## License
 
