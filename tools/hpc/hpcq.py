@@ -247,8 +247,12 @@ def main():
                 break
             time.sleep(a.poll)
             try:
-                rows = [l.split() for l in rsh(f"squeue -h -u $USER -o '%i %T %N'").splitlines() if l.strip()]
+                rows = [l.split() for l in rsh(f"squeue -h -u $USER -o '%i %T %N %r'").splitlines() if l.strip()]
                 live = {r[0] for r in rows}
+                for r in rows:   # a node failed to launch the job: Slurm requeues it held; release our own
+                    if r[0] in jobs.values() and r[1] == "PENDING" and "held" in r[-1].lower():
+                        log(f"job {r[0]}: {r[-1]}, releasing")
+                        rsh(f"scontrol release {r[0]} || true")
                 for r in rows:
                     if len(r) >= 2 and r[1] == "RUNNING" and r[0] not in RUNINFO:
                         RUNINFO[r[0]] = [time.time(), r[2] if len(r) > 2 else "?"]
