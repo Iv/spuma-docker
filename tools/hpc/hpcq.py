@@ -98,7 +98,13 @@ def gpu_hours_used(Q):
     f = Q / "runs.csv"
     if not f.exists():
         return 0.0
-    return sum(float(r["gpu_h"] or 0) for r in csv.DictReader(open(f)))
+    total = 0.0
+    for r in csv.DictReader(open(f)):    # tolerate foreign/odd rows
+        try:
+            total += float(r.get("gpu_h") or 0)
+        except (TypeError, ValueError):
+            pass
+    return total
 
 
 def submit(Q, case):
@@ -210,7 +216,8 @@ def main():
     jobs = json.loads(JF.read_text()) if JF.exists() else {}
     save = lambda: JF.write_text(json.dumps(jobs))
     for f in (Q / "running").glob("*.tar.gz"):   # submitted but not tracked: requeue
-        if f.name[:-len(".tar.gz")] not in jobs:
+        n = f.name[:-len(".tar.gz")]
+        if n not in jobs and not (Q / "running" / f"{n}.local.log").exists():   # .local.log: a local worker has it
             f.rename(Q / f.name)
     pending = lambda: sorted(Q.glob("*.tar.gz"), key=lambda p: ("chain" not in p.name, p.name))
     if a.dry_run:
