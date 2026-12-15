@@ -224,6 +224,38 @@ class Instance:
             return 0.0
         return self.price * ((self.t1 or time.time()) - self.t0) / 3600
 
+    def adopt(self, iid, info, cases):
+        """Take over a running instance from an earlier vastq process, with the cases running on it."""
+        self.id, self.t0, self._cases = iid, time.time(), cases
+        ports = info.get("ports") if isinstance(info.get("ports"), dict) else {}
+        direct = (ports.get("22/tcp") or [{}])[0].get("HostPort")
+        self.host, self.port = (info["public_ipaddr"], int(direct)) if direct else (info["ssh_host"], int(info["ssh_port"]))
+        log(f"[{self.id}] adopted ({self.where}, ${self.price:.3f}/h), running: {', '.join(c.name for c in cases) or '-'}")
+        threading.Thread(target=self.run_adopted, args=(cases,), daemon=True).start()
+
+    def run_adopted(self, cases):
+        try:
+            def follow(case, gpu):
+                try:
+                    self.wait_case(case, gpu)
+                except Exception as e:
+                    if re.search(r"timed out|Connection|unreachable", str(e)):
+                        self.bad.set()
+                    requeue(case, f"[{self.id}] {e}", count=not self.bad.is_set())
+                    return
+                self.slot(gpu)            # then keep feeding this GPU from the queue
+            th = [threading.Thread(target=follow, args=(c, g), daemon=True) for g, c in enumerate(cases)]
+            th += [threading.Thread(target=self.slot, args=(g,), daemon=True)
+                   for g in range(len(cases), self.gpus * self.a.per_gpu)]
+            for t in th:
+                t.start()
+            for t in th:
+                t.join()
+        except Exception as e:
+            log(f"[{self.id}] {e}")
+        finally:
+            self.stop()
+
     def start(self):
         self.id = create_instance(self.a, self.offer)
         self.t0 = time.time()
@@ -341,6 +373,12 @@ class Instance:
                           f"> {name}.out 2>&1 < /dev/null &) ; echo ok")
         if rc:
             raise RuntimeError("could not start run_case")
+        self.wait_case(case, gpu)
+
+    def wait_case(self, case, gpu):
+        """Follow a started run_case to its result (also used for cases on adopted machines)."""
+        name = case.name[:-len(".tar.gz")]
+        r = f"/work/q/{name}"
         t_start, last, checked = time.time(), None, False
         t_ok = t_start
         while True:
@@ -413,9 +451,12 @@ def save_instances():
         (Q / "instances.json").write_text(json.dumps(ids))
 
 
+SPENT_BEFORE = 0.0
+
+
 def total_cost():
     with lock:
-        return sum(DONE_COST) + sum(i.cost() for i in ACTIVE)
+        return SPENT_BEFORE + sum(DONE_COST) + sum(i.cost() for i in ACTIVE)
 
 
 def burn_rate():
@@ -435,7 +476,7 @@ def shutdown(*_):
 
 # ---------------------------------------------------------------- main
 def main():
-    global Q, KEY, ACTIVE, DONE_COST, BLACKLIST, ATTEMPTS, SPEED, IDENT
+    global Q, KEY, ACTIVE, DONE_COST, BLACKLIST, ATTEMPTS, SPEED, IDENT, SPENT_BEFORE
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("queue")
     p.add_argument("--image", default="quai1rol/spuma-gpu:latest")
@@ -453,6 +494,8 @@ def main():
     p.add_argument("--min-rel", type=float, default=0.98)
     p.add_argument("--min-inet", type=float, default=500)
     p.add_argument("--min-cpu-per-gpu", type=float, default=4)
+    p.add_argument("--adopt", action="store_true", help="take over the instances in QUEUE/instances.json")
+    p.add_argument("--spent-before", type=float, default=0.0, help="$ already spent from --budget (e.g. by an earlier process)")
     p.add_argument("--min-upload", type=float, default=5, help="MB/s from here to the host, tested with 20 MB (0 = no test)")
     p.add_argument("--disk", type=float, default=40, help="GB")
     p.add_argument("--max-sit", type=float, default=0.6,
@@ -465,6 +508,7 @@ def main():
     p.add_argument("--dry-run", action="store_true")
     p.add_argument("--cleanup", action="store_true")
     a = p.parse_args()
+    SPENT_BEFORE = a.spent_before
 
     ident = Path(a.identity).expanduser()
     if ident.exists():
@@ -486,8 +530,9 @@ def main():
             p_.rename(Q / p_.name)
         return
 
-    for p_ in (Q / "running").glob("*.tar.gz"):     # left over from an interrupted run
-        p_.rename(Q / p_.name)
+    if not a.adopt:   # with --adopt the cases in running/ belong to the adopted machines (see below)
+        for p_ in (Q / "running").glob("*.tar.gz"):     # left over from an interrupted run
+            p_.rename(Q / p_.name)
     n = pending_count()
     if a.max_dph <= 0:
         a.max_dph = 99.0 if a.dry_run else sys.exit("--max-dph is required")
@@ -510,9 +555,42 @@ def main():
 
     signal.signal(signal.SIGINT, shutdown)
     signal.signal(signal.SIGTERM, shutdown)
-    log(f"start: {n} cases, max {a.max_instances} instances <= ${a.max_dph}/h, budget ${a.budget}")
+    log(f"start: {n} cases, max {a.max_instances} instances <= ${a.max_dph}/h, budget ${a.budget}"
+        + (f" (${a.spent_before:.2f} spent before)" if a.spent_before else ""))
+    if a.adopt:
+        ids = json.loads((Q / "instances.json").read_text()) if (Q / "instances.json").exists() else []
+        for iid in ids:
+            try:
+                info = show_instance(iid)
+            except Exception as e:
+                log(f"[{iid}] cannot adopt: {e}"); continue
+            if info.get("actual_status") != "running":
+                log(f"[{iid}] not running ({info.get('actual_status')}): destroying"); destroy_instance(iid); continue
+            offer = {"_price": info.get("dph_total") or 0.4, "num_gpus": info.get("num_gpus") or 1,
+                     "machine_id": info.get("machine_id"), "geolocation": info.get("geolocation"),
+                     "cpu_name": info.get("cpu_name"), "gpu_name": info.get("gpu_name")}
+            inst = Instance(a, offer)
+            ports = info.get("ports") if isinstance(info.get("ports"), dict) else {}
+            direct = (ports.get("22/tcp") or [{}])[0].get("HostPort")
+            inst.host, inst.port = (info["public_ipaddr"], int(direct)) if direct else (info["ssh_host"], int(info["ssh_port"]))
+            rc, out = ssh(inst, "cd /work/q && ls *.tar.gz 2>/dev/null | grep -v _result.tar.gz")
+            cases = [Q / "running" / f for f in out.split() if (Q / "running" / f).exists()]
+            with lock:
+                ACTIVE.append(inst)
+            inst.adopt(iid, info, cases)
+        adopted = {c.name for i in ACTIVE for c in getattr(i, "_cases", [])}
+        for p_ in (Q / "running").glob("*.tar.gz"):     # in running/ but on no adopted machine: requeue
+            if p_.name not in adopted:
+                p_.rename(Q / p_.name)
+        save_instances()
     try:
         while not stop_all.is_set():
+            ctl = Q / "max_instances"           # change the machine count without a restart
+            if ctl.exists():
+                try:
+                    a.max_instances = int(ctl.read_text().strip())
+                except ValueError:
+                    pass
             spent = total_cost()
             if spent >= a.budget:
                 log(f"budget reached (${spent:.2f})")
