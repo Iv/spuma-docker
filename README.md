@@ -40,7 +40,7 @@ cd /work/cases
 run_case my_case.tar.gz          # or: run_case my_case_dir [poolGB]
 ```
 
-`run_case` runs `simpleFoam` on GPU 0. By default it gives the memory pool 85 % of the free GPU memory. When the run finishes it packs `postProcessing/` and the logs into `<case>_result.tar.gz`.
+`run_case` runs `simpleFoam` on GPU 0. By default it gives the memory pool 85 % of the free GPU memory. When the run finishes it packs `postProcessing/` and the logs into `<case>_result.tar.gz`. If the case contains an `Allpost` script, `run_case` runs it after the solver and before packing. Use it, for example, to sample surfaces from the final fields.
 
 You can also start the solver yourself:
 
