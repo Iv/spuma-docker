@@ -2,7 +2,7 @@
 
 A Docker image of [SPUMA](https://gitlab.hpc.cineca.it/exafoam/spuma), CINECA's GPU port of OpenFOAM v2512. It is built for consumer NVIDIA cards and for renting them on services like vast.ai.
 
-- **GPUs:** RTX 3090 (sm_86) and RTX 4090 (sm_89) by default. Set other targets with `--build-arg GPU_ARCHS="80 86 89"`.
+- **GPUs:** A100 (sm_80), RTX 3090 (sm_86) and RTX 4090 / RTX 6000 Ada (sm_89) are supported by default. To build for other targets, set `--build-arg GPU_ARCHS="..."`; for example `"90"` targets H100.
 - **CUDA 12.9** (NVIDIA HPC SDK 26.9). The image runs on hosts with driver 575 or newer, and on older 12.x drivers through minor-version compatibility. Native code is shipped for every target, so no JIT compilation is needed.
 - **Applications:** every SPUMA library, plus `simpleFoam`, `pimpleFoam`, `potentialFoam`, `decomposePar`, `reconstructPar`, `renumberMesh`, `checkMesh`, `postProcess` and `foamDictionary`.
 - **SPUMA version:** pinned to commit `1ff2d45c` (2026-10-01). The image applies one small build fix, `patches/0001-nvcc-compiler-options.patch`, needed by recent nvcc.
@@ -10,10 +10,19 @@ A Docker image of [SPUMA](https://gitlab.hpc.cineca.it/exafoam/spuma), CINECA's 
 ## Get the image
 
 ```bash
-docker pull quai1rol/spuma-gpu:latest      # = sm86-89-cuda12.9
+docker pull quai1rol/spuma-gpu:latest      # = sm80-86-89-cuda12.9
 ```
 
 On vast.ai, use `quai1rol/spuma-gpu:latest` as the image in a template with SSH launch mode.
+
+On an HPC cluster without Docker, use Apptainer or Singularity:
+
+```bash
+apptainer pull spuma.sif docker://quai1rol/spuma-gpu:latest
+apptainer exec --nv spuma.sif run_case case.tar.gz
+```
+
+To run a folder of cases on rented vast.ai GPUs automatically, see [tools/vast](tools/vast/README.md).
 
 ## Build
 

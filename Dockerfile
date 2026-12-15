@@ -1,12 +1,12 @@
 # SPUMA (GPU port of OpenFOAM v2512, CINECA) for consumer GPUs:
-# RTX 3090 (sm_86) and RTX 4090 (sm_89) by default.
+# A100 (sm_80), RTX 3090 (sm_86) and RTX 4090 / RTX 6000 Ada (sm_89) by default.
 #
 # Built against CUDA 12.9, so it runs on hosts with NVIDIA driver >= 575
 # (and on older 12.x drivers through CUDA minor-version compatibility;
 # no PTX JIT is needed because native SASS is shipped for every target).
 #
 #   docker build -t spuma-gpu .
-#   docker build --build-arg GPU_ARCHS="80 86 89" -t spuma-gpu .   # + A100
+#   docker build --build-arg GPU_ARCHS="89" -t spuma-gpu .   # one arch, faster build
 ARG NVHPC=26.9
 ARG CUDA=12.9
 
@@ -14,7 +14,7 @@ FROM nvcr.io/nvidia/nvhpc:${NVHPC}-devel-cuda_multi-ubuntu24.04 AS build
 ARG NVHPC
 ARG CUDA
 ARG JOBS=16
-ARG GPU_ARCHS="86 89"
+ARG GPU_ARCHS="80 86 89"
 ARG SPUMA_REPO=https://gitlab.hpc.cineca.it/exafoam/spuma.git
 ARG SPUMA_COMMIT=1ff2d45c002b7afb599b9dd8c4c6874666242349
 
