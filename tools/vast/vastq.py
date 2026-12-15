@@ -194,7 +194,8 @@ def coeffs(result_tgz):
             ms = [m for m in t.getmembers() if re.search(r"forceCoeffs/[^/]+/coefficient\.dat$", m.name)]
             if not ms:
                 return "", ""
-            ms.sort(key=lambda m: m.name)
+            # natural order, so that in a chain aoa_15 comes after aoa_9 (the last step is reported)
+            ms.sort(key=lambda m: [int(x) if x.isdigit() else x for x in re.split(r"(\d+)", m.name)])
             txt = t.extractfile(ms[-1]).read().decode()
         head = [l for l in txt.splitlines() if l.startswith("#") and "Cd" in l][-1].lstrip("#").split()
         last = [l for l in txt.splitlines() if l.strip() and not l.startswith("#")][-1].split()
