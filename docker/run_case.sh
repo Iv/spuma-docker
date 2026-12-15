@@ -1,12 +1,13 @@
 #!/bin/bash
 # run_case <case.tar.gz|case_dir> [poolGB]
 # Runs simpleFoam on GPU 0. The case must already have a GPU-ready fvSolution
-# (twoStage(Sym)GaussSeidel smoothers). Writes <case>_result.tar.gz next to the input.
+# (twoStage(Sym)GaussSeidel smoothers). An archive is unpacked next to itself
+# (so in the mounted folder); writes <case>_result.tar.gz there too.
 . /etc/profile.d/spuma.sh  # before set -e: OpenFOAM's bashrc has non-zero internal steps
 set -e
 src=${1:?usage: run_case case.tar.gz [poolGB]}
 if [ -f "$src" ]; then
-  d=/work/$(basename "$src" .tar.gz); mkdir -p "$d"; tar -xzf "$src" -C "$d" --strip-components=1
+  d=$(dirname "$(readlink -f "$src")")/$(basename "$src" .tar.gz); mkdir -p "$d"; tar -xzf "$src" -C "$d" --strip-components=1
 else d=$(readlink -f "$src"); fi
 pool=$2
 if [ -z "$pool" ]; then  # 85 % of free GPU memory
@@ -19,5 +20,5 @@ t0=$(date +%s)
 simpleFoam -pool fixedSizeMemoryPool -poolSize $pool > log.simpleFoam 2>&1
 echo "wall_s $(( $(date +%s) - t0 )) pool_GB $pool" | tee -a log.gpu
 tail -n 3 log.simpleFoam
-tar -czf "${d}_result.tar.gz" -C "$(dirname "$d")" "$(basename "$d")/postProcessing" "$(basename "$d")"/log.*
+(cd "$(dirname "$d")" && b=$(basename "$d") && tar -czf "${b}_result.tar.gz" "$b/postProcessing" "$b"/log.*)
 echo "result: ${d}_result.tar.gz"

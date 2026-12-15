@@ -80,6 +80,8 @@ The test case was a steady incompressible RANS run (`kOmegaSST`, `simpleFoam`) o
 | CL / CD | 0.394792 / 0.0167672 | 0.394794 / 0.0167672 |
 | GPU memory | | 4.3 GB peak (≈1.35 GB per million cells) |
 
+The GPU run in the table had `forceCoeffs` and `forces` running on every iteration. The same case from this image, with function objects run sparsely as described above, took **671 s for 1930 iterations (0.35 s/it)**. That is 8.2× faster than the 32-core CPU run, with the same CL/CD to 4–5 digits. The difference comes from the last forceCoeffs sample being taken at iteration 1920.
+
 - **RTX 4090:** uses the same AD102 chip with similar memory bandwidth, so it should run at about the same speed.
 - **RTX 3090:** has about half the FP64 throughput, so expect it to be somewhat slower.
 - **24 GB cards:** these fit cases of roughly 15 M cells.
