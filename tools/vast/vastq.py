@@ -307,9 +307,10 @@ class Instance:
         r = f"/work/q/{name}"
         log(f"[{self.id}] gpu{gpu} {name}: upload")
         scp(self, str(case), f"root@{self.host}:{r}.tar.gz")
+        # the whole background job must let go of ssh's stdin/stdout, or ssh waits for the solver
         rc, _ = ssh(self, f"cd /work/q && rm -rf {name} {name}_result.tar.gz && "
-                          f"CUDA_VISIBLE_DEVICES={gpu} nohup run_case {r}.tar.gz {self.a.pool} "
-                          f"> {name}.out 2>&1 < /dev/null & echo ok")
+                          f"(CUDA_VISIBLE_DEVICES={gpu} setsid nohup run_case {r}.tar.gz {self.a.pool} "
+                          f"> {name}.out 2>&1 < /dev/null &) ; echo ok")
         if rc:
             raise RuntimeError("could not start run_case")
         t_start, last, checked = time.time(), None, False
