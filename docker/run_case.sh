@@ -1,6 +1,6 @@
 #!/bin/bash
 # run_case <case.tar.gz|case_dir> [poolGB]
-# Runs simpleFoam on GPU 0. The case must already have a GPU-ready fvSolution
+# Runs simpleFoam on GPU 0 (NVIDIA or AMD). The case must already have a GPU-ready fvSolution
 # (twoStage(Sym)GaussSeidel smoothers). An archive is unpacked next to itself
 # (so in the mounted folder); writes <case>_result.tar.gz there too.
 # If the case has an Allpost script, it runs after the solver (before packing).
@@ -19,13 +19,23 @@ if [ -f "$src" ]; then
   d=$(dirname "$(readlink -f "$src")")/$(basename "$src" .tar.gz); mkdir -p "$d"; tar -xzf "$src" -C "$d" --strip-components=1
 else d=$(readlink -f "$src"); fi
 pool=$2
+gpu_info() {  # one line: name, driver, memory
+  if command -v nvidia-smi >/dev/null; then nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader -i 0
+  else echo "$(rocm-smi --showproductname 2>/dev/null | grep -m1 -oP 'Card (Series|SKU):\s*\K.*'), $(rocm-smi --showdriverversion 2>/dev/null | grep -m1 -oP 'Driver version:\s*\K.*'), $(( $(gpu_mem total) / 1024 )) GiB"; fi
+}
+gpu_mem() {  # MiB of GPU 0: "free" or "total"
+  if command -v nvidia-smi >/dev/null; then nvidia-smi --query-gpu=memory.$1 --format=csv,noheader,nounits -i 0
+  else local t u; t=$(rocm-smi -d 0 --showmeminfo vram 2>/dev/null | grep -m1 -oP 'Total Memory \(B\):\s*\K[0-9]+')
+       u=$(rocm-smi -d 0 --showmeminfo vram 2>/dev/null | grep -m1 -oP 'Total Used Memory \(B\):\s*\K[0-9]+')
+       [ "$1" = total ] && echo $(( ${t:-0} / 1048576 )) || echo $(( (${t:-0} - ${u:-0}) / 1048576 )); fi
+}
 if [ -z "$pool" ]; then  # 85 % of free GPU memory
-  free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i 0)
-  pool=$(( free * 85 / 100 / 1024 ))
+  pool=$(( $(gpu_mem free) * 85 / 100 / 1024 ))
+  [ "$pool" -gt 0 ] || { echo "cannot read free GPU memory; give poolGB as the 2nd argument"; exit 1; }
 fi
 run_one() {  # $1 = case dir
   ( cd "$1"
-    nvidia-smi --query-gpu=name,driver_version,memory.total --format=csv,noheader > log.gpu
+    gpu_info > log.gpu
     t0=$(date +%s)
     simpleFoam -pool fixedSizeMemoryPool -poolSize $pool > log.simpleFoam 2>&1 || { echo "simpleFoam failed in $1"; tail -n 20 log.simpleFoam; exit 1; }
     echo "wall_s $(( $(date +%s) - t0 )) pool_GB $pool" >> log.gpu

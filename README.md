@@ -10,7 +10,7 @@ A Docker image of [SPUMA](https://gitlab.hpc.cineca.it/exafoam/spuma), CINECA's 
 ## Get the image
 
 ```bash
-docker pull quai1rol/spuma-gpu:latest      # = sm80-86-89-cuda12.9
+docker pull quai1rol/spuma-gpu:latest      # = slim-sm80-86-89-cuda12.9 (0.7 GB; full SDK image: sm80-86-89-cuda12.9, 4.9 GB)
 ```
 
 On vast.ai, use `quai1rol/spuma-gpu:latest` as the image in a template with SSH launch mode.
