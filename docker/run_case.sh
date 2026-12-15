@@ -33,6 +33,14 @@ if [ -z "$pool" ]; then  # 85 % of free GPU memory
   pool=$(( $(gpu_mem free) * 85 / 100 / 1024 ))
   [ "$pool" -gt 0 ] || { echo "cannot read free GPU memory; give poolGB as the 2nd argument"; exit 1; }
 fi
+# SPUMA apps need a memory pool even for -postProcess: wrap the solvers/postProcess
+# so that plain calls in Allpost (e.g. "simpleFoam -postProcess ...") get -pool too
+wrap=$(mktemp -d)
+for app in simpleFoam pimpleFoam potentialFoam postProcess; do
+  real=$(command -v $app) || continue
+  printf '#!/bin/bash\ncase " $* " in *" -pool "*) exec %s "$@";; esac\nexec %s "$@" -pool fixedSizeMemoryPool -poolSize %s\n' \
+    "$real" "$real" "$pool" > "$wrap/$app" && chmod +x "$wrap/$app"
+done
 run_one() {  # $1 = case dir
   ( cd "$1"
     gpu_info > log.gpu
@@ -41,7 +49,7 @@ run_one() {  # $1 = case dir
     echo "wall_s $(( $(date +%s) - t0 )) pool_GB $pool" >> log.gpu
     # optional case hook, e.g. surface sampling of the final fields:
     #   simpleFoam -postProcess -latestTime -dict system/sampleWingRaw
-    if [ -f Allpost ]; then bash ./Allpost > log.Allpost 2>&1 || echo "Allpost failed (see $1/log.Allpost)"; fi
+    if [ -f Allpost ]; then PATH=$wrap:$PATH bash ./Allpost > log.Allpost 2>&1 || echo "Allpost failed (see $1/log.Allpost)"; fi
     echo "$(basename "$1"): $(cat log.gpu | tail -1)"; tail -n 2 log.simpleFoam )
 }
 cd "$d"
@@ -49,14 +57,17 @@ if [ -f chain.txt ]; then
   prev=""; : > log.chain
   for s in $(cat chain.txt); do
     rm -rf "$s/constant/polyMesh" "$s"/[1-9]*; ln -s ../../mesh/constant/polyMesh "$s/constant/polyMesh"
-    if [ -n "$prev" ]; then
-      last=$(ls -d "$prev"/[1-9]* | sort -t/ -k2 -n | tail -1)
-      cp "$s/0/U" "$s/U.freestream"
-      val=$(grep -oP 'freestreamValue\s+uniform\s+\K\([^)]*\)' "$s/U.freestream")
+    last=""; [ -n "$prev" ] && last=$(ls -d "$prev"/[1-9]* 2>/dev/null | sort -t/ -k2 -n | tail -1)
+    # this step's own free stream (foamDictionary reads ascii and binary fields alike)
+    val=$(cd "$s" && foamDictionary 0/U -entry boundaryField/farfield/freestreamValue -value 2>/dev/null | grep -o '([^)]*)' | head -1)
+    [ -n "$val" ] || val=$(grep -a -oP 'freestreamValue\s+uniform\s+\K\([^)]*\)' "$s/0/U" | head -1)
+    if [ -n "$prev" ] && [ -n "$last" ] && [ -n "$val" ]; then
       for f in "$s"/0/*; do b=$(basename "$f"); [ -f "$last/$b" ] && cp "$last/$b" "$f"; done  # only fields the case has (no phi)
       (cd "$s" && foamDictionary 0/U -entry boundaryField/farfield/freestreamValue -set "uniform $val" > log.foamDictionary 2>&1 &&
         { foamDictionary 0/U -entry boundaryField/farfield/value -set "uniform $val" >> log.foamDictionary 2>&1 || true; })
       echo "$s: start from $last, U_inf $val" | tee -a log.chain
+    elif [ -n "$prev" ]; then
+      echo "$s: WARNING no previous result ('$last') or free stream ('$val'): starts from its own 0/" | tee -a log.chain
     fi
     ln -sfn "$s/log.simpleFoam" log.simpleFoam   # the running step's log, for the queue's progress check
     run_one "$d/$s" | tee -a log.chain

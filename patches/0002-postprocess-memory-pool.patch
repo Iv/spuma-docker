@@ -1,0 +1,47 @@
+SPUMA: create the memory pool in -postProcess mode and in the postProcess utility,
+otherwise any post-processing run aborts in MemoryPool::getInstance().
+
+diff -ru a/applications/utilities/postProcessing/postProcess/postProcess.C b/applications/utilities/postProcessing/postProcess/postProcess.C
+--- a/applications/utilities/postProcessing/postProcess/postProcess.C	2026-12-15 17:30:17.993527938 +0400
++++ b/applications/utilities/postProcessing/postProcess/postProcess.C	2026-12-15 17:30:18.014528972 +0400
+@@ -163,6 +163,7 @@
+     #include "addProfilingOption.H"
+     #include "addRegionOption.H"
+     #include "addFunctionObjectOptions.H"
++    #include "addMemoryPoolOptions.H"
+ 
+     // Set functionObject post-processing mode
+     functionObject::postProcess = true;
+@@ -175,6 +176,10 @@
+         return 0;
+     }
+ 
++    // SPUMA: fields live in the memory pool
++    #include "initDevice.H"
++    #include "createMemoryPool.H"
++
+     #include "createTime.H"
+     instantList timeDirs = timeSelector::select0(runTime, args);
+     #include "createNamedMesh.H"
+diff -ru a/src/OpenFOAM/db/functionObjects/functionObjectList/postProcess.H b/src/OpenFOAM/db/functionObjects/functionObjectList/postProcess.H
+--- a/src/OpenFOAM/db/functionObjects/functionObjectList/postProcess.H	2026-12-15 17:30:17.978527199 +0400
++++ b/src/OpenFOAM/db/functionObjects/functionObjectList/postProcess.H	2026-12-15 17:30:18.013528923 +0400
+@@ -75,6 +75,7 @@
+     Foam::timeSelector::addOptions();
+     #include "addRegionOption.H"
+     #include "addFunctionObjectOptions.H"
++    #include "addMemoryPoolOptions.H"
+ 
+     // Set functionObject post-processing mode
+     functionObject::postProcess = true;
+@@ -87,6 +88,10 @@
+         return 0;
+     }
+ 
++    // SPUMA: fields live in the memory pool, so -postProcess needs one too
++    #include "initDevice.H"
++    #include "createMemoryPool.H"
++
+     #include INCLUDE_FILE(CREATE_TIME)
+     Foam::instantList timeDirs = Foam::timeSelector::select0(runTime, args);
+     #include INCLUDE_FILE(CREATE_MESH)
