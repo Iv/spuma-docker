@@ -426,7 +426,9 @@ def cmd_run():
     while True:
         if any(isinstance(b, CiaiSlurm) for b in B) or any(s["backend"].startswith("ciai") for s in state.values()):
             try:
-                rows = [l.split() for l in ciai("squeue -h -u $USER -o '%i %T %P'").splitlines() if l.strip()]
+                rows = [l.split() for l in ciai("squeue -h -u $USER -o '%i %T %P %r'").splitlines() if l.strip()]
+                # a job its owner holds (scontrol hold: JobHeldUser) does not take a slot
+                rows = [r for r in rows if not (len(r) > 3 and r[1] == "PENDING" and r[3].startswith("JobHeld"))]
                 LIVE_CIAI.clear(); LIVE_CIAI.update(r[0] for r in rows)
                 mine = {s["handle"] for s in state.values()}
                 CIAI_OTHER.clear()
