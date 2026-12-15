@@ -1,6 +1,9 @@
 # Slim runtime image: the SPUMA build from the full image (Dockerfile) on plain
 # Ubuntu, with only the NVIDIA HPC SDK shared runtime libraries and libcudart.
 # ~1 GB instead of ~15 GB, so a rented machine pulls it in a minute or two.
+# Also ships the CUDA forward-compatibility driver libraries (compat/): used only
+# when the host driver is older than the toolkit (e.g. 570 on a cluster with
+# A100/H100; data-center GPUs only).
 # The CUDA driver (libcuda) and nvidia-smi come from the host via the NVIDIA
 # container runtime, as with any CUDA image.
 #
@@ -13,6 +16,7 @@ FROM ${FULL} AS full
 RUN N=$(ls -d /opt/nvidia/hpc_sdk/Linux_x86_64/* | tail -1) && C=$(ls -d $N/cuda/1* | tail -1) \
  && mkdir -p /opt/nvrt/lib && cp -aL $N/compilers/lib/*.so* /opt/nvrt/lib/ \
  && cp -aL $C/lib64/libcudart.so* /opt/nvrt/lib/ \
+ && mkdir -p /opt/nvrt/compat && cp -a $C/compat/libcuda.so* $C/compat/libnvidia-nvvm.so* /opt/nvrt/compat/ \
  && du -sh /opt/nvrt/lib
 
 FROM ubuntu:24.04

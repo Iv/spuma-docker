@@ -27,7 +27,9 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
 
 ENV N=/opt/nvidia/hpc_sdk/Linux_x86_64/${NVHPC}
 # Use Ubuntu's OpenMPI (SYSTEMOPENMPI), not the HPC-X bundled with the SDK
-ENV PATH=${N}/compilers/bin:${N}/cuda/${CUDA}/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+# cuda/${CUDA}/bin FIRST: compilers/bin also has an nvcc wrapper, and it picks the
+# newest CUDA in the SDK (13.x), whose cubins need driver >= 580
+ENV PATH=${N}/cuda/${CUDA}/bin:${N}/compilers/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
     CUDA_HOME=${N}/cuda/${CUDA} \
     LD_LIBRARY_PATH=${N}/compilers/lib:${N}/cuda/${CUDA}/lib64 \
     LIBRARY_PATH=${N}/cuda/${CUDA}/lib64 \
@@ -41,7 +43,8 @@ RUN git init -q /opt/spuma && cd /opt/spuma \
 COPY patches /tmp/patches
 SHELL ["/bin/bash", "-c"]
 # Fat binaries for every arch in GPU_ARCHS, for both nvcc (.cu) and nvc++ (-cuda)
-RUN cd /opt/spuma && for p in /tmp/patches/*.patch; do patch -p1 < $p; done \
+RUN nvcc --version | grep "release ${CUDA}," \
+ && cd /opt/spuma && for p in /tmp/patches/*.patch; do patch -p1 < $p; done \
  && gen=$(for a in ${GPU_ARCHS}; do printf -- '-gencode=arch=compute_%s,code=sm_%s ' $a $a; done) \
  && cc=$(for a in ${GPU_ARCHS}; do printf 'cc%s,' $a; done) \
  && sed -i "s/-arch=sm_\$(NVARCH)/${gen}/" wmake/rules/General/cuda \
@@ -68,6 +71,7 @@ RUN cd /opt/spuma && source etc/bashrc WM_COMPILER=Nvidia WM_MPLIB=SYSTEMOPENMPI
         wmake -j ${JOBS} -s applications/$a > /tmp/wmake.log 2>&1 \
           || { tail -40 /tmp/wmake.log; exit 1; }; done \
  && ls platforms/linux64NvidiaDPInt32Opt/bin \
+ && { ! strings -a platforms/linux64NvidiaDPInt32Opt/lib/libOpenFOAM.so | grep "Cuda compilation tools" | grep -v "release ${CUDA},"; } \
  && rm -rf build src applications tutorials doc
 
 FROM nvcr.io/nvidia/nvhpc:${NVHPC}-runtime-cuda${CUDA}-ubuntu24.04
