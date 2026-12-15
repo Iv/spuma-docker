@@ -75,5 +75,7 @@ For every case: a GPU `fvSolution` (twoStage(Sym)GaussSeidel smoothers), sparse 
 - **sshd.** vast.ai SSH launch mode replaces the entrypoint and needs `openssh-server` in the image. Direct SSH (`runtype ssh_direct`) is faster than the proxy.
 - **Background start over SSH** needs `(setsid nohup cmd > log 2>&1 < /dev/null &)`, or ssh waits for the solver to end.
 - **Host faults.** A host can lose its network in the middle of the queue. A lost connection marks the machine bad and requeues its cases without counting them as failures.
+- **Slow links.** One host took 30 min to receive a 0.5 GB case archive. vastq now uploads 20 MB right after boot and drops hosts below `--min-upload` (5 MB/s).
+- **Machines are reused.** A machine that works takes the next case from the queue until the queue is empty; replacements are rented only for dropped machines.
 - **One machine, one case at a time** is the cheapest per result. Every failed start costs $0.05–0.15 and 5–20 min.
 - **CUDA version vs driver.** The `.cu` kernels must be built with the pinned CUDA. The SDK's `compilers/bin/nvcc` wrapper picks the newest CUDA in the SDK (13.x), whose cubins need driver 580+; it worked on vast.ai (drivers 580–620) and failed on a cluster with driver 570 ("device kernel image is invalid"). The Dockerfile puts `cuda/${CUDA}/bin` first and checks the toolkit release.

@@ -260,6 +260,7 @@ class Instance:
                 if rc == 0 and "run_case" in out:
                     log(f"[{self.id}] ready in {(time.time() - self.t0) / 60:.1f} min: "
                         f"{out.strip().splitlines()[-1]}")
+                    self.check_upload()
                     return
             time.sleep(20)
         if stop_all.is_set():
@@ -292,6 +293,25 @@ class Instance:
             ACTIVE.remove(self)
             DONE_COST.append(self.cost())
         save_instances()
+
+    def check_upload(self):
+        """Upload 20 MB first: a host with a slow link would take half an hour per case archive."""
+        if self.a.min_upload <= 0:
+            return
+        probe = Q / ".upload_probe"
+        if not probe.exists() or probe.stat().st_size != 20 << 20:
+            with open(probe, "wb") as f:
+                f.write(os.urandom(20 << 20))
+        t = time.time()
+        try:
+            scp(self, str(probe), f"root@{self.host}:/work/q/.probe", timeout=120)
+            mbs = 20 / max(time.time() - t, 0.1)
+        except Exception:
+            mbs = 0.0
+        ssh(self, "rm -f /work/q/.probe")
+        log(f"[{self.id}] upload {mbs:.1f} MB/s")
+        if mbs < self.a.min_upload:
+            raise RuntimeError(f"upload {mbs:.1f} MB/s < {self.a.min_upload}")
 
     def slot(self, gpu):
         while not stop_all.is_set() and not self.bad.is_set():
@@ -433,6 +453,7 @@ def main():
     p.add_argument("--min-rel", type=float, default=0.98)
     p.add_argument("--min-inet", type=float, default=500)
     p.add_argument("--min-cpu-per-gpu", type=float, default=4)
+    p.add_argument("--min-upload", type=float, default=5, help="MB/s from here to the host, tested with 20 MB (0 = no test)")
     p.add_argument("--disk", type=float, default=40, help="GB")
     p.add_argument("--max-sit", type=float, default=0.6,
                    help="drop a host slower than this, s/iteration (one case on one GPU)")
