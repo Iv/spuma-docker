@@ -162,7 +162,8 @@ def scp(inst, src, dst, timeout=1800):
 # ---------------------------------------------------------------- queue
 def take_case():
     with lock:
-        for p in sorted(Q.glob("*.tar.gz")):
+        # chains (longest) first, then single cases by name
+        for p in sorted(Q.glob("*.tar.gz"), key=lambda p: ("chain" not in p.name, p.name)):
             dst = Q / "running" / p.name
             p.rename(dst)
             return dst
