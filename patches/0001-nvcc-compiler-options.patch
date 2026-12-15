@@ -1,0 +1,24 @@
+nvcc from CUDA 12.9/13.x rejects a space-separated list after
+--compiler-options ("nvcc fatal: Unknown option '-Wextra'").
+Pass host-compiler options in the comma form instead.
+
+--- a/wmake/rules/General/cuda
++++ b/wmake/rules/General/cuda
+@@ -22,7 +22,7 @@
+     cuOPT   := -O0
+ endif
+ 
+-cuWARN     = --compiler-options '-Wall -Wextra -Wno-unused' \
++cuWARN     = --compiler-options=-Wall,-Wextra,-Wno-unused \
+                 -Xcudafe '--diag_suppress=177 \
+                           --diag_suppress=611 \
+                           --diag_suppress=997'
+@@ -30,7 +30,7 @@
+ CU_LIB_HEADER_DIRS = \
+      $(EXE_INC) \
+      -IlnInclude \
+-     --compiler-options '-iquote.' \
++     --compiler-options=-iquote. \
+      $(PROJECT_INC) \
+      $(GINC) \
+      $(SYS_INC)
