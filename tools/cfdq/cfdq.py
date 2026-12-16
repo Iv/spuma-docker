@@ -17,6 +17,7 @@ Backends (enable/disable and slots on the command line):
   ciai_cpu  university CPU nodes (cscc-cpu-p), 64 ranks per case, plain OpenFOAM in a .sif, free
   mbz_ada   the RTX 6000 Ada in mbz, one case at a time, only if enough GPU memory is free
   mbz_cpu   mbz Slurm, 32 ranks per case, nice 5000 (the cluster limit holds the rest back)
+  fiz       the fiz lab cluster RTX 3090s (2 cards, one case each; lab2's FEM jobs count), ssh fiz from mbz; free
   vast      rented RTX 4090s through vastq.py; paid, only with --vast-budget > 0
 
 Placement: for each waiting case (priority, then deadline, chains first) the expected finish
@@ -43,6 +44,10 @@ CIAI_CPU_BASHRC = "/usr/lib/openfoam/openfoam2412/etc/bashrc"
 ADA_IMAGE = "spuma-gpu:slim-cuda12.8"
 MBZ_CPU_DIR = "/scratch/users/iv/cfd/cfdq"
 MBZ_BASHRC = "/usr/lib/openfoam/openfoam2606/etc/bashrc"
+FIZ_DIR = "/mnt/storage/lab2/iv_spuma_trial"   # rootfs/ (quai1rol/spuma-gpu:cuda12.8 unpacked), spuma.sh, q/
+FIZ_SSH = ["-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-fiz-cfdq", "-o", "ControlPersist=15m",
+           "-o", "ServerAliveInterval=30"]
+FIZ_MAX_GPU = 2                                  # our GPU jobs on fiz at most, FEM included
 
 # s/it = a + b * Mcells (measured 2026-12-15 with sparse function objects; CPU from fit1_a6)
 SPEED = {
@@ -51,6 +56,7 @@ SPEED = {
     "vast": (0.17, 0.049),       # RTX 4090: 3.2 M 0.33, 5.25 M 0.43
     "mbz_cpu": (0.0, 0.90),      # 32 ranks: 3.2 M 2.86
     "ciai_cpu": (0.0, 0.50),     # 64 ranks (estimate)
+    "fiz": (0.27, 0.075),        # RTX 3090 (fiz): fit1_a6 944 s vs 628 s on the Ada, so ~1.5x the Ada
 }
 GPU_MEM_GB = lambda mc: 1.6 * mc + 1.5          # pool needed per case on one GPU
 COST_H = {"vast": 0.40}
@@ -82,6 +88,10 @@ def sshopts():
 
 def ciai(cmd, inp=None, timeout=300):
     return sh(["ssh"] + sshopts() + [CIAI, cmd], timeout=timeout, inp=inp)
+
+
+def fizsh(cmd, inp=None, timeout=300):
+    return sh(["ssh"] + FIZ_SSH + ["fiz", cmd], timeout=timeout, inp=inp)
 
 
 def scp(src, dst, timeout=3600):
@@ -295,6 +305,52 @@ class MbzCpu(Backend):
         return out
 
 
+class Fiz(Backend):
+    """fiz lab cluster, 2x RTX 3090 (partition aurora), straight from mbz (ssh fiz: lab2@10.0.0.16 via ProxyJump cuda, key
+    ~/.ssh/fiz). The image is unpacked on fiz (no docker/enroot there): FIZ_DIR/rootfs, run with bwrap by FIZ_DIR/spuma.sh,
+    which hides the image's CUDA forward-compat libcuda (GeForce cannot use it) so the node's driver 550 runs the CUDA 12.8 build.
+    User 2026-12-16: «Есть еще fiz. И там две 3090»; «Две карты. По одной задаче на каждую» (FEM jobs of lab2 count too);
+    «Мусор после себя забирай … lab2 общая папка»: every file of a job is removed after the fetch."""
+    name = "fiz"
+
+    def can_take(self, info):
+        try:
+            n = sum(1 for l in fizsh("squeue -h -u lab2 -o '%b'").splitlines() if "gpu" in l)
+        except Exception:
+            return False
+        return n < FIZ_MAX_GPU and GPU_MEM_GB(info["cells"]) + 1 <= 22
+
+    def submit(self, case, name):
+        pool = int(GPU_MEM_GB(inspect(case)["cells"]) + 2)
+        with open(case, "rb") as f:
+            r = subprocess.run(["ssh"] + FIZ_SSH + ["fiz", f"mkdir -p {FIZ_DIR}/q && cat > {FIZ_DIR}/q/{name}.tar.gz.part && "
+                                                   f"mv {FIZ_DIR}/q/{name}.tar.gz.part {FIZ_DIR}/q/{name}.tar.gz"],
+                               stdin=f, capture_output=True, timeout=3600)
+        if r.returncode:
+            raise RuntimeError(f"upload to fiz: {r.stderr.decode()[-300:]}")
+        job = (f"#!/bin/bash\n#SBATCH -J cfdq-{name}\n#SBATCH -p aurora\n#SBATCH --gres=gpu:1\n#SBATCH -c 8\n"
+               f"#SBATCH --mem=32G\n#SBATCH -t {a.time}\n#SBATCH --chdir={FIZ_DIR}\n#SBATCH -o {FIZ_DIR}/q/{name}.log\n"
+               f"{FIZ_DIR}/spuma.sh {name}.tar.gz {pool}\n")
+        jid = fizsh(f"cat > {FIZ_DIR}/q/{name}.sbatch && sbatch --parsable {FIZ_DIR}/q/{name}.sbatch", inp=job).strip()
+        return jid.split(";")[0]
+
+    def alive(self, handle):
+        return bool(fizsh(f"squeue -h -j {handle} 2>/dev/null || true").strip())
+
+    def collect(self, name, handle):
+        out = None
+        if fizsh(f"test -s {FIZ_DIR}/q/{name}_result.tar.gz && echo yes || true").strip() == "yes":
+            out = Q / "results" / f"{name}_result.tar.gz"
+            with open(str(out) + ".part", "wb") as f:
+                subprocess.run(["ssh"] + FIZ_SSH + ["fiz", f"cat {FIZ_DIR}/q/{name}_result.tar.gz"], stdout=f, check=True,
+                               timeout=3600)
+            os.rename(str(out) + ".part", out)
+        (Q / "results" / f"{name}.fiz.log").write_text(fizsh(f"cat {FIZ_DIR}/q/{name}.log 2>/dev/null || true"))
+        fizsh(f"rm -rf {FIZ_DIR}/q/{name} {FIZ_DIR}/q/{name}.tar.gz {FIZ_DIR}/q/{name}_result.tar.gz "
+              f"{FIZ_DIR}/q/{name}.log {FIZ_DIR}/q/{name}.sbatch")
+        return out
+
+
 class Vast(Backend):
     """Delegates to vastq.py on QUEUE/vast/ (one machine per case, ≤ $0.5/h)."""
     name, paid = "vast", True
@@ -341,7 +397,8 @@ def month_hours(backend):
 # ---------------------------------------------------------------- scheduling
 def backends():
     B = []
-    for cls, n in ((CiaiGpu, a.ciai_gpu), (CiaiCpu, a.ciai_cpu), (MbzAda, a.mbz_ada), (MbzCpu, a.mbz_cpu), (Vast, a.vast)):
+    for cls, n in ((CiaiGpu, a.ciai_gpu), (CiaiCpu, a.ciai_cpu), (MbzAda, a.mbz_ada), (MbzCpu, a.mbz_cpu), (Fiz, a.fiz),
+                   (Vast, a.vast)):
         if n > 0 and not (cls is Vast and a.vast_budget <= 0):
             B.append(cls(n))
     return B
@@ -447,7 +504,7 @@ def cmd_run():
                 log(f"ciai squeue: {e}"); time.sleep(a.poll); continue
         for name, s in list(state.items()):
             b = BB.get(s["backend"]) or {"ciai_gpu": CiaiGpu, "ciai_cpu": CiaiCpu, "mbz_ada": MbzAda,
-                                         "mbz_cpu": MbzCpu, "vast": Vast}[s["backend"]](0)
+                                         "mbz_cpu": MbzCpu, "fiz": Fiz, "vast": Vast}[s["backend"]](0)
             try:
                 if b.alive(s["handle"]):
                     continue
@@ -527,6 +584,7 @@ def main():
     p.add_argument("--mbz-ada", type=int, default=1)
     p.add_argument("--mbz-cpu", type=int, default=0)
     p.add_argument("--mbz-cpu-np", type=int, default=32)
+    p.add_argument("--fiz", type=int, default=0, help="slots on the fiz RTX 3090s (max 2, our FEM there counts too)")
     p.add_argument("--vast", type=int, default=0, help="machines")
     p.add_argument("--vast-budget", type=float, default=0, help="$ for this queue; 0 = never rent")
     p.add_argument("--time", default="12:00:00", help="Slurm time limit per case on ciai")
