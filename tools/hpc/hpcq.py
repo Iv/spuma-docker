@@ -28,8 +28,10 @@ JOB = r"""#!/bin/bash
 #SBATCH --mem={mem}
 #SBATCH -t {time}
 #SBATCH -o {remote}/jobs/{name}.log
+P=$HOME/.local/share/enroot/pyxis_${{SLURM_JOB_ID}}.0; rm -rf $P   # leftover after a Slurm requeue (same job id)
+rm -rf {remote}/jobs/{name}
 E=/tmp/$USER/enroot.$SLURM_JOB_ID; mkdir -p $E/run $E/cache $E/data $E/tmp
-trap 'rm -rf $E' EXIT
+trap 'rm -rf $E $P' EXIT
 export ENROOT_RUNTIME_PATH=$E/run ENROOT_CACHE_PATH=$E/cache ENROOT_DATA_PATH=$E/data ENROOT_TEMP_PATH=$E/tmp XDG_RUNTIME_DIR=$E/run
 nvidia-smi --query-gpu=name,driver_version --format=csv,noheader
 {body}

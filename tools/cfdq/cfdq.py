@@ -160,7 +160,12 @@ class CiaiSlurm(Backend):
     def job(self, name, body, res):
         return (f"#!/bin/bash\n#SBATCH -J cfdq-{name}"[:60] + f"\n#SBATCH -p {self.partition}\n#SBATCH -q {self.qos}\n"
                 f"{res}\n#SBATCH -t {a.time}\n#SBATCH -o {CIAI_DIR}/jobs/{name}.log\n"
-                "E=/tmp/$USER/enroot.$SLURM_JOB_ID; mkdir -p $E/run $E/cache $E/data $E/tmp; trap 'rm -rf $E' EXIT\n"
+                # pyxis keeps its container in ~/.local/share/enroot/pyxis_<JOBID>.0 whatever ENROOT_DATA_PATH says; when
+                # Slurm requeues a job after a node failure the id is the same and the second start dies on «File already
+                # exists». Remove a leftover one (and the half-unpacked case) before srun, and ours on exit.
+                "P=$HOME/.local/share/enroot/pyxis_${SLURM_JOB_ID}.0; rm -rf $P\n"
+                f"rm -rf {CIAI_DIR}/jobs/{name}\n"
+                "E=/tmp/$USER/enroot.$SLURM_JOB_ID; mkdir -p $E/run $E/cache $E/data $E/tmp; trap 'rm -rf $E $P' EXIT\n"
                 "export ENROOT_RUNTIME_PATH=$E/run ENROOT_CACHE_PATH=$E/cache ENROOT_DATA_PATH=$E/data "
                 "ENROOT_TEMP_PATH=$E/tmp XDG_RUNTIME_DIR=$E/run\n" + body + "\n")
 
