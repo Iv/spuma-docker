@@ -34,6 +34,7 @@ A lock file stops two cfdq instances from running on the same queue.
 | `ciai_cpu` | University CPU nodes, `cscc-cpu-p`, 64 ranks, plain OpenFOAM 2412 in `openfoam-2412.sif` | `--ciai-cpu 0` (off). Copy the .sif from mbz `/scratch/users/iv/openfoam/` into the ciai folder first. | Free |
 | `mbz_ada` | mbz RTX 6000 Ada, one case at a time; only if enough GPU memory is free | `--mbz-ada 1` | Free |
 | `mbz_cpu` | mbz Slurm, 32 ranks, nice 5000. No new CFD while any FEM job waits in Slurm (FEM first; CFD goes to the GPUs) | `--mbz-cpu 0` (off) | Free; shares the cluster with FEM |
+| `fiz` | Lab cluster fiz, 2× RTX 3090 (aurora), `ssh fiz` from mbz; image unpacked in `/mnt/storage/lab2/iv_spuma_trial` (bwrap `spuma.sh`); counts lab2 FEM jobs, cleans up | `--fiz 0` (off) | Free |
 | `vast` | Rented RTX 4090s through `vastq.py` (≤ $0.5/h each) | `--vast 0 --vast-budget 0` (off) | Paid |
 
 - **CPU backends** run `docker/run_case_cpu.sh`: same archive format, decomposePar/reconstructPar. They use `system/fvSolution.cpu` if the case has one. Otherwise they convert the GPU fvSolution: twoStage(Sym)GaussSeidel → (sym)GaussSeidel, aDIC → DIC, `useLowerCSR` dropped.
