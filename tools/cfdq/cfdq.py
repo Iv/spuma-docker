@@ -50,8 +50,9 @@ RUN_CASE = Path(__file__).resolve().parents[2] / "docker" / "run_case.sh"
 FIZ_DIR = "/mnt/storage/lab2/iv_spuma_trial"   # rootfs/ (quai1rol/spuma-gpu:cuda12.8 unpacked), spuma.sh, q/
 FIZ_SSH = ["-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-fiz-cfdq", "-o", "ControlPersist=15m",
            "-o", "ServerAliveInterval=30"]
-FIZ_MAX_GPU = 3                                  # our GPU jobs on fiz at most, FEM included (user, 2026-12-17)
-FIZ_KEEP_FREE = 1                                # cards left free for the others
+FIZ_MAX_GPU = 4                                  # our GPU jobs on fiz at most, FEM included (user, 2026-12-17)
+FIZ_KEEP_FREE = 1                                # cards left free for the others by cases that do not yield (chains)
+FIZ_YIELD_S = 180                                # another's job waits this long -> our newest single case yields
 
 # s/it = a + b * Mcells (measured 2026-12-15 with sparse function objects; CPU from fit1_a6)
 SPEED = {
@@ -387,25 +388,47 @@ class Fiz(Backend):
     «Мусор после себя забирай … lab2 общая папка»: every file of a job is removed after the fetch."""
     name = "fiz"
 
-    def can_take(self, info):
-        """At most FIZ_MAX_GPU of our jobs (FEM fem-*, CFD cfdq-*/iv-*), nobody else waiting for a card,
-        and one of the cards stays free for the others (user, 2026-12-17: «Три в сумме. Следи только чтобы
-        из пяти хотя бы одна была свободна для ребят»). Same rule as room() in wings scripts/fem/fiz_direct.py."""
+    @staticmethod
+    def cards():
+        """(total cards, cards in use, our jobs, others' jobs waiting for a card)"""
         num = lambda g: int((re.search(r"gpu[^,( ]*?[:=](\d+)", g) or [0, 1])[1])   # gres/gpu:1, gpu:ampere:5(S:0-1)
+        tot = num(fizsh("sinfo -h -p aurora -o %G").split()[0])
+        used = ours = others = 0
+        for l in fizsh("squeue -h -p aurora -o '%u %j %T %b'").splitlines():
+            u, j, st, g = l.split(None, 3)
+            mine = j.startswith(("fem-", "cfdq-", "iv-")); ours += mine
+            if "gpu" not in g:
+                continue
+            used += num(g) if st == "RUNNING" or mine else 0
+            others += st == "PENDING" and not mine
+        return tot, used, ours, others
+
+    def can_take(self, info):
+        """Up to FIZ_MAX_GPU of our jobs (FEM fem-*, CFD cfdq-*/iv-*) and nobody else waiting for a card
+        (user, 2026-12-17: «На fiz можно задействовать больше видеокарт, ставить меньше приоритет. Если появятся
+        чужие задачи, уступить», «До четырех в сумме»). The last free card only for a single case, which yields
+        (see yield_one); a chain does not yield and leaves one card free. Same counting as wings fiz_direct.py."""
         try:
-            tot = num(fizsh("sinfo -h -p aurora -o %G").split()[0])
-            used = ours = others = 0
-            for l in fizsh("squeue -h -p aurora -o '%u %j %T %b'").splitlines():
-                u, j, st, g = l.split(None, 3)
-                mine = j.startswith(("fem-", "cfdq-", "iv-")); ours += mine
-                if "gpu" not in g:
-                    continue
-                used += num(g) if st == "RUNNING" or mine else 0
-                others += st == "PENDING" and not mine
+            tot, used, ours, others = self.cards()
         except Exception:
             return False
-        return (ours < FIZ_MAX_GPU and not others and used + 1 <= tot - FIZ_KEEP_FREE
+        keep = FIZ_KEEP_FREE if info.get("steps", 1) > 1 else 0
+        return (ours < FIZ_MAX_GPU and not others and used + 1 <= tot - keep
                 and GPU_MEM_GB(info["cells"]) + 1 <= 22)
+
+    def give_back(self, name, handle):
+        fizsh(f"scancel {handle} || true")
+        for _ in range(30):
+            if not self.alive(handle):
+                break
+            time.sleep(2)
+        fizsh(f"rm -rf {FIZ_DIR}/q/{name} {FIZ_DIR}/q/{name}.tar.gz {FIZ_DIR}/q/{name}_result.tar.gz "
+              f"{FIZ_DIR}/q/{name}.log {FIZ_DIR}/q/{name}.sbatch")
+        for ext in (".tar.gz", ".json"):
+            f = Q / "running" / f"{name}{ext}"
+            if f.exists():
+                f.rename(Q / f.name)
+
 
     def submit(self, case, name):
         pool = int(GPU_MEM_GB(inspect(case)["cells"]) + 2)
@@ -570,6 +593,36 @@ def finish_case(name, s, B, res):
     log(f"{name}: {'done' if res else 'FAILED'} on {s['backend']} in {hours * 60:.0f} min, CL {cl} CD {cd}")
 
 
+FIZ_WAIT_SEEN = [None]
+
+
+def fiz_yield(state, BB):
+    """Others wait for a card on fiz for FIZ_YIELD_S: our newest single case there is cancelled and goes back to the
+    queue (wings fiz_direct.py first takes off its yielding FEM fem-y-*; chains never yield, their angles would be lost)."""
+    b = BB.get("fiz")
+    mine = [(s["start"], n, s) for n, s in state.items() if s["backend"] == "fiz"]
+    if not b or not mine:
+        FIZ_WAIT_SEEN[0] = None; return
+    try:
+        others = b.cards()[3]
+    except Exception:
+        return
+    if not others:
+        FIZ_WAIT_SEEN[0] = None; return
+    FIZ_WAIT_SEEN[0] = FIZ_WAIT_SEEN[0] or time.time()
+    if time.time() - FIZ_WAIT_SEEN[0] < FIZ_YIELD_S:
+        return
+    singles = [m for m in mine if inspect(Q / "running" / f"{m[1]}.tar.gz")["steps"] == 1
+               if (Q / "running" / f"{m[1]}.tar.gz").exists()]
+    if not singles:
+        return
+    _, name, s = max(singles)
+    b.give_back(name, s["handle"])
+    log(f"{name}: others wait for a card on fiz, case cancelled and put back in the queue")
+    del state[name]; save_state(state)
+    FIZ_WAIT_SEEN[0] = time.time()          # give the freed card a moment before the next one
+
+
 def sync_run_case(B):
     """Put this repository's run_case on the clusters (see RUN_CASE), only when it changed. ciai jobs run a copy
     of it; on fiz the file in rootfs is used by running jobs, so it is replaced only while no cfdq job runs there."""
@@ -626,6 +679,7 @@ def cmd_run():
                         RUNSEEN.setdefault(r[0], time.time())
             except Exception as e:
                 log(f"ciai squeue: {e}"); time.sleep(a.poll); continue
+        fiz_yield(state, BB)
         for name, s in list(state.items()):
             b = BB.get(s["backend"]) or {"ciai_gpu": CiaiGpu, "ciai_cpu": CiaiCpu, "mbz_ada": MbzAda,
                                          "mbz_cpu": MbzCpu, "fiz": Fiz, "vast": Vast}[s["backend"]](0)
