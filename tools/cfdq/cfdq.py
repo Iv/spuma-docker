@@ -245,13 +245,20 @@ class MbzAda(Backend):
 
     @staticmethod
     def other_users():
+        """Who else computes on the card: another user, or a process of ours that is not this queue's solver
+        (e.g. a FEM by ada_fem.sh: the Ada is kept for FEM first). Two runs on one card slow each other several times over."""
         me = os.environ.get("USER") or str(os.getuid())
         pids = sh("nvidia-smi --query-compute-apps=pid --format=csv,noheader", check=False).split()
+        # host pids of our cfdq-* containers (docker top shows host pids)
+        mine = set(sh("for c in $(docker ps -q --filter name=^cfdq-); do docker top $c -eo pid | tail -n +2; done",
+                      check=False).split())
         us = set()
         for p in pids:
-            u = sh(["ps", "-o", "user=", "-p", p], check=False).strip()
-            if u and u != me:
-                us.add(u)
+            if p in mine:
+                continue
+            u = sh(["ps", "-o", "user=,comm=", "-p", p], check=False).split()
+            if u:
+                us.add(u[0] if u[0] != me else f"{me}'s {u[1] if len(u) > 1 else p}")
         return us
 
     def can_take(self, info):
@@ -567,7 +574,7 @@ def cmd_run():
                     others = b.other_users()
                     if others:
                         b.give_back(name, s["handle"])
-                        log(f"{name}: {', '.join(sorted(others))} came to the Ada, case stopped and put back in the queue")
+                        log(f"{name}: {', '.join(sorted(others))} on the Ada, case stopped and put back in the queue")
                         del state[name]; save_state(state); continue
                 if b.alive(s["handle"]):
                     continue
