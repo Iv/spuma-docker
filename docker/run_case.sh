@@ -12,6 +12,10 @@
 # The first step starts from its own 0/. Every next step starts from the
 # previous step's last written fields, with only the free stream of U
 # (farfield freestreamValue/value) taken from its own 0/U.
+# A chain of rising angles (steps aoa_<angle>) stops after two stalled steps in a row: a step is stalled
+# when its Cl (mean of the last 10 rows of coefficient.dat) is below the highest Cl of the earlier steps
+# (user, 2026-12-17: «если предыдущие два угла сорвалось, цепочку можно не продолжать»). Steps with other
+# names, falling angles or an unreadable Cl are not judged. STALL_STOP=0 turns it off.
 . /etc/profile.d/spuma.sh  # before set -e: OpenFOAM's bashrc has non-zero internal steps
 set -e
 src=${1:?usage: run_case case.tar.gz [poolGB]}
@@ -41,20 +45,73 @@ for app in simpleFoam pimpleFoam potentialFoam postProcess; do
   printf '#!/bin/bash\ncase " $* " in *" -pool "*) exec %s "$@";; esac\nexec %s "$@" -pool fixedSizeMemoryPool -poolSize %s\n' \
     "$real" "$real" "$pool" > "$wrap/$app" && chmod +x "$wrap/$app"
 done
+# Early stop when the forces are steady (on by default; CONV=0 turns it off).
+# Every 20 s the newest postProcessing/*/*/coefficient.dat is read; once the step has run CONV_MIN iterations
+# and over the last CONV_WIN iterations max-min of Cl is within CONV_TOL_CL and of Cd within CONV_TOL_CD
+# of their mean, controlDict gets stopAt writeNow: the solver writes the fields and ends.
+# Defaults from 235 past 2000-iteration runs: stops ~60 % of them at ~760 iterations (median),
+# error against the 2000-iteration value at most 0.4 % in Cl and 0.6 % in Cd; runs near stall do not stop.
+CONV=${CONV:-1}; CONV_MIN=${CONV_MIN:-400}; CONV_WIN=${CONV_WIN:-400}
+CONV_TOL_CL=${CONV_TOL_CL:-0.002}; CONV_TOL_CD=${CONV_TOL_CD:-0.003}
+forces_steady() {  # $1 = coefficient.dat; exit 0 when steady, prints a summary
+  awk -v MIN="$CONV_MIN" -v W="$CONV_WIN" -v TL="$CONV_TOL_CL" -v TD="$CONV_TOL_CD" '
+    /^# *Time/ { for (i = 2; i <= NF; i++) { if ($i == "Cl") cl = i - 1; if ($i == "Cd") cd = i - 1 }; next }
+    /^#/ || NF < 3 { next }
+    { n++; t[n] = $1; L[n] = $cl; D[n] = $cd }
+    END {
+      if (!cl || !cd || n < 3) exit 1
+      dt = t[2] - t[1]; it = t[n] - t[1] + dt
+      if (it < MIN) exit 1
+      lmin = lmax = L[n]; dmin = dmax = D[n]; sl = sd = m = 0
+      for (i = n; i >= 1 && t[i] > t[n] - W; i--) {
+        if (L[i] < lmin) lmin = L[i]; if (L[i] > lmax) lmax = L[i]
+        if (D[i] < dmin) dmin = D[i]; if (D[i] > dmax) dmax = D[i]
+        sl += L[i]; sd += D[i]; m++ }
+      if (t[n] - t[i + 1] + dt < W) exit 1
+      sl /= m; sd /= m
+      if (lmax - lmin <= TL * (sl < 0 ? -sl : sl) && dmax - dmin <= TD * (sd < 0 ? -sd : sd)) {
+        printf "forces steady after %d iterations: Cl %.5f (range %.2g %%) Cd %.5f (range %.2g %%) over the last %d\n", \
+          it, sl, 100 * (lmax - lmin) / (sl < 0 ? -sl : sl), sd, 100 * (dmax - dmin) / sd, W
+        exit 0 }
+      exit 1 }' "$1"
+}
+conv_watch() {  # $1 = solver pid; runs in the case dir
+  [ "$CONV" = 0 ] && return 0
+  while kill -0 "$1" 2>/dev/null; do
+    sleep 20
+    f=$(ls -t postProcessing/*/*/coefficient.dat 2>/dev/null | head -1)
+    [ -n "$f" ] || continue
+    if msg=$(forces_steady "$f"); then
+      foamDictionary system/controlDict -entry stopAt -set writeNow > /dev/null 2>&1 && echo "$msg" > log.conv
+      return 0
+    fi
+  done
+}
 run_one() {  # $1 = case dir
   ( cd "$1"
     gpu_info > log.gpu
     t0=$(date +%s)
-    simpleFoam -pool fixedSizeMemoryPool -poolSize $pool > log.simpleFoam 2>&1 || { echo "simpleFoam failed in $1"; tail -n 20 log.simpleFoam; exit 1; }
+    simpleFoam -pool fixedSizeMemoryPool -poolSize $pool > log.simpleFoam 2>&1 &
+    sp=$!; conv_watch $sp & cw=$!
+    wait $sp || { kill $cw 2>/dev/null; echo "simpleFoam failed in $1"; tail -n 20 log.simpleFoam; exit 1; }
+    kill $cw 2>/dev/null; wait $cw 2>/dev/null || true
+    [ -f log.conv ] && cat log.conv >> log.gpu
     echo "wall_s $(( $(date +%s) - t0 )) pool_GB $pool" >> log.gpu
     # optional case hook, e.g. surface sampling of the final fields:
     #   simpleFoam -postProcess -latestTime -dict system/sampleWingRaw
     if [ -f Allpost ]; then PATH=$wrap:$PATH bash ./Allpost > log.Allpost 2>&1 || echo "Allpost failed (see $1/log.Allpost)"; fi
     echo "$(basename "$1"): $(cat log.gpu | tail -1)"; tail -n 2 log.simpleFoam )
 }
+step_cl() {  # $1 = step dir: mean Cl of the last 10 rows of its newest coefficient.dat, or nothing
+  local f; f=$(ls -t "$1"/postProcessing/*/*/coefficient.dat 2>/dev/null | head -1); [ -n "$f" ] || return 0
+  awk '/^# *Time/ { for (i = 2; i <= NF; i++) if ($i == "Cl") c = i - 1; next }
+       /^#/ || NF < 3 { next } { v[++n] = $c }
+       END { if (!c || !n) exit; k = n < 10 ? n : 10; for (i = n - k + 1; i <= n; i++) s += v[i]; printf "%.6f\n", s / k }' "$f"
+}
 cd "$d"
 if [ -f chain.txt ]; then
   prev=""; : > log.chain
+  best=""; pa=""; nstall=0; stalled=""
   for s in $(cat chain.txt); do
     rm -rf "$s/constant/polyMesh" "$s"/[1-9]*; ln -s ../../mesh/constant/polyMesh "$s/constant/polyMesh"
     last=""; [ -n "$prev" ] && last=$(ls -d "$prev"/[1-9]* 2>/dev/null | sort -t/ -k2 -n | tail -1)
@@ -72,6 +129,23 @@ if [ -f chain.txt ]; then
     ln -sfn "$s/log.simpleFoam" log.simpleFoam   # the running step's log, for the queue's progress check
     run_one "$d/$s" | tee -a log.chain
     prev=$s
+    if [ "${STALL_STOP:-1}" != 0 ]; then
+      a=$(echo "$s" | grep -oP '^aoa_\K[0-9]+(\.[0-9]+)?$' || true); cl=$(step_cl "$s")
+      if [ -n "$a" ] && [ -n "$cl" ] && { [ -z "$pa" ] || awk -v a="$a" -v p="$pa" 'BEGIN { exit !(a > p) }'; }; then
+        if [ -n "$best" ] && awk -v c="$cl" -v b="$best" 'BEGIN { exit !(c < b) }'; then
+          nstall=$((nstall + 1)); stalled="$stalled $s"
+        else
+          nstall=0; stalled=""
+        fi
+        if [ -z "$best" ] || awk -v c="$cl" -v b="$best" 'BEGIN { exit !(c > b) }'; then best=$cl; fi
+        pa=$a
+        if [ "$nstall" -ge 2 ]; then
+          echo "stall at$(echo $stalled | sed 's/ /,/g; s/^/ /'): Cl below the chain's best $best, chain stopped" | tee -a log.chain
+          break
+        fi
+      elif [ -n "$a" ] && [ -z "$cl" ]; then :   # Cl unreadable: go on, judge nothing
+      else nstall=0; stalled=""; pa=${a:-$pa}; fi
+    fi
   done
   rm -f log.simpleFoam
 else

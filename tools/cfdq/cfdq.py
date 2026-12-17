@@ -44,6 +44,9 @@ CIAI_CPU_BASHRC = "/usr/lib/openfoam/openfoam2412/etc/bashrc"
 ADA_IMAGE = "spuma-gpu:slim-cuda12.8"
 MBZ_CPU_DIR = "/scratch/users/iv/cfd/cfdq"
 MBZ_BASHRC = "/usr/lib/openfoam/openfoam2606/etc/bashrc"
+# run_case from this repository is put over the image's on every backend (copied at start, mounted read-only),
+# so a fix in docker/run_case.sh needs no new image (e.g. the steady-forces early stop, 2026-12-17)
+RUN_CASE = Path(__file__).resolve().parents[2] / "docker" / "run_case.sh"
 FIZ_DIR = "/mnt/storage/lab2/iv_spuma_trial"   # rootfs/ (quai1rol/spuma-gpu:cuda12.8 unpacked), spuma.sh, q/
 FIZ_SSH = ["-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-fiz-cfdq", "-o", "ControlPersist=15m",
            "-o", "ServerAliveInterval=30"]
@@ -213,7 +216,8 @@ class CiaiGpu(CiaiSlurm):
     name, partition, qos = "ciai_gpu", "cscc-gpu-p", "cscc-gpu-qos"
 
     def script(self, name):
-        return self.job(name, f"srun --container-image={CIAI_GPU_IMAGE} --container-mounts={CIAI_DIR}/jobs:/work/q "
+        return self.job(name, f"srun --container-image={CIAI_GPU_IMAGE} "
+                              f"--container-mounts={CIAI_DIR}/jobs:/work/q,{CIAI_DIR}/run_case.sh:/usr/local/bin/run_case:ro "
                               f"--no-container-mount-home run_case /work/q/{name}.tar.gz {a.ciai_pool}",
                         "#SBATCH --gres=gpu:1\n#SBATCH -c 8\n#SBATCH --mem=32G")
 
@@ -262,7 +266,7 @@ class MbzAda(Backend):
         shutil.copy(case, w / case.name)
         pool = int(GPU_MEM_GB(inspect(case)["cells"]) + 1)
         sh(["docker", "run", "-d", "--name", f"cfdq-{name}", "--gpus", "all", "-u", f"{os.getuid()}:{os.getgid()}",
-            "-e", "HOME=/tmp", "-v", f"{w}:/work/q", ADA_IMAGE, "run_case", f"/work/q/{case.name}", str(pool)])
+            "-e", "HOME=/tmp", "-v", f"{w}:/work/q", "-v", f"{RUN_CASE}:/usr/local/bin/run_case:ro", ADA_IMAGE, "run_case", f"/work/q/{case.name}", str(pool)])
         return f"cfdq-{name}"
 
     def alive(self, handle):
@@ -445,7 +449,14 @@ def eligible(b, case):
         return False
     if b.name in m.get("avoid", []):
         return False
-    if b.name == "ciai_gpu" and a.ciai_gpu_hours and month_hours("ciai_gpu") >= a.ciai_gpu_hours:
+    a100_out = bool(a.ciai_gpu_hours) and month_hours("ciai_gpu") >= a.ciai_gpu_hours
+    if b.name == "ciai_gpu" and a100_out:
+        return False
+    # chains go to the A100s (user, 2026-12-17: «цепочки на A100»): a chain is many hours, and on fiz
+    # (3090, half the speed) or the Ada (stopped when another user comes) it may cost far more; a chain still
+    # goes there when its .json names that backend, or when the A100s are off or their monthly hours used up
+    if (b.name in ("fiz", "mbz_ada") and inspect(case)["steps"] > 1 and a.ciai_gpu and not a100_out
+            and b.name not in m.get("backends", [])):
         return False
     return True
 
@@ -503,6 +514,24 @@ def finish_case(name, s, B, res):
     log(f"{name}: {'done' if res else 'FAILED'} on {s['backend']} in {hours * 60:.0f} min, CL {cl} CD {cd}")
 
 
+def sync_run_case(B):
+    """Put this repository's run_case on the clusters (see RUN_CASE)."""
+    names = {b.name for b in B}
+    if names & {"ciai_gpu"}:
+        try:
+            ciai(f"cat > {CIAI_DIR}/run_case.sh.part && chmod 755 {CIAI_DIR}/run_case.sh.part && "
+                 f"mv {CIAI_DIR}/run_case.sh.part {CIAI_DIR}/run_case.sh", inp=RUN_CASE.read_text())
+        except Exception as e:
+            sys.exit(f"cannot put run_case on ciai: {e}")
+    if "fiz" in names:
+        try:
+            fizsh(f"cat > {FIZ_DIR}/rootfs/usr/local/bin/run_case.part && chmod 755 {FIZ_DIR}/rootfs/usr/local/bin/run_case.part && "
+                  f"mv {FIZ_DIR}/rootfs/usr/local/bin/run_case.part {FIZ_DIR}/rootfs/usr/local/bin/run_case", inp=RUN_CASE.read_text())
+        except Exception as e:
+            sys.exit(f"cannot put run_case on fiz: {e}")
+    log(f"run_case {RUN_CASE} put on {', '.join(sorted(names & {'ciai_gpu', 'fiz'})) or 'no cluster'}; Ada mounts it")
+
+
 def cmd_run():
     lock = open(Q / ".cfdq.lock", "w")
     try:
@@ -511,6 +540,7 @@ def cmd_run():
         sys.exit(f"{Q} is already run by another cfdq")
     B = backends(); BB = {b.name: b for b in B}
     state = load_state()
+    sync_run_case(B)
     log(f"start: backends {', '.join(f'{b.name}x{b.slots}' for b in B)}; {len(pending())} waiting, {len(state)} running")
     while True:
         if any(isinstance(b, CiaiSlurm) for b in B) or any(s["backend"].startswith("ciai") for s in state.values()):
