@@ -50,7 +50,8 @@ RUN_CASE = Path(__file__).resolve().parents[2] / "docker" / "run_case.sh"
 FIZ_DIR = "/mnt/storage/lab2/iv_spuma_trial"   # rootfs/ (quai1rol/spuma-gpu:cuda12.8 unpacked), spuma.sh, q/
 FIZ_SSH = ["-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath=~/.ssh/cm-fiz-cfdq", "-o", "ControlPersist=15m",
            "-o", "ServerAliveInterval=30"]
-FIZ_MAX_GPU = 2                                  # our GPU jobs on fiz at most, FEM included
+FIZ_MAX_GPU = 3                                  # our GPU jobs on fiz at most, FEM included (user, 2026-12-17)
+FIZ_KEEP_FREE = 1                                # cards left free for the others
 
 # s/it = a + b * Mcells (measured 2026-12-15 with sparse function objects; CPU from fit1_a6)
 SPEED = {
@@ -352,11 +353,24 @@ class Fiz(Backend):
     name = "fiz"
 
     def can_take(self, info):
+        """At most FIZ_MAX_GPU of our jobs (FEM fem-*, CFD cfdq-*/iv-*), nobody else waiting for a card,
+        and one of the cards stays free for the others (user, 2026-12-17: «Три в сумме. Следи только чтобы
+        из пяти хотя бы одна была свободна для ребят»). Same rule as room() in wings scripts/fem/fiz_direct.py."""
+        num = lambda g: int((re.search(r"gpu[^,( ]*?[:=](\d+)", g) or [0, 1])[1])   # gres/gpu:1, gpu:ampere:5(S:0-1)
         try:
-            n = sum(1 for l in fizsh("squeue -h -u lab2 -o '%b'").splitlines() if "gpu" in l)
+            tot = num(fizsh("sinfo -h -p aurora -o %G").split()[0])
+            used = ours = others = 0
+            for l in fizsh("squeue -h -p aurora -o '%u %j %T %b'").splitlines():
+                u, j, st, g = l.split(None, 3)
+                mine = j.startswith(("fem-", "cfdq-", "iv-")); ours += mine
+                if "gpu" not in g:
+                    continue
+                used += num(g) if st == "RUNNING" or mine else 0
+                others += st == "PENDING" and not mine
         except Exception:
             return False
-        return n < FIZ_MAX_GPU and GPU_MEM_GB(info["cells"]) + 1 <= 22
+        return (ours < FIZ_MAX_GPU and not others and used + 1 <= tot - FIZ_KEEP_FREE
+                and GPU_MEM_GB(info["cells"]) + 1 <= 22)
 
     def submit(self, case, name):
         pool = int(GPU_MEM_GB(inspect(case)["cells"]) + 2)
