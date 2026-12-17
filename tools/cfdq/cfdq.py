@@ -241,19 +241,18 @@ class CiaiCpu(CiaiSlurm):
 
 
 class MbzAda(Backend):
-    """The mbz RTX 6000 Ada, by a plain docker run, not through Slurm: a jupyter job there holds every gres/shard
-    while the card is idle. The card belongs to its other users first (user, 2026-12-17: «мимо SLURM. Если Илья
-    начнет работу, карту освободить»): no new case while another user has a process on the card, and a running
-    case is stopped and put back in the queue as soon as one appears."""
+    """The mbz RTX 6000 Ada through mbz Slurm, one CFD case at a time with 12 GB of the card (gres/shard:12; user,
+    2026-12-17: «Илья освободил видеокарту. Можно ставить задачки через SLURM, лучше по одной. Просить 12 Гб памяти»).
+    A case is sent only while no other job holds shards and no other process computes on the card: two runs on
+    one card slow each other several times over."""
     name = "mbz_ada"
+    SHARDS = 12
 
     @staticmethod
     def other_users():
-        """Who else computes on the card: another user, or a process of ours that is not this queue's solver
-        (e.g. a FEM by ada_fem.sh: the Ada is kept for FEM first). Two runs on one card slow each other several times over."""
+        """Who computes on the card besides this queue's own Slurm cases."""
         me = os.environ.get("USER") or str(os.getuid())
         pids = sh("nvidia-smi --query-compute-apps=pid --format=csv,noheader", check=False).split()
-        # host pids of our cfdq-* containers (docker top shows host pids)
         mine = set(sh("for c in $(docker ps -q --filter name=^cfdq-); do docker top $c -eo pid | tail -n +2; done",
                       check=False).split())
         us = set()
@@ -266,46 +265,45 @@ class MbzAda(Backend):
         return us
 
     def can_take(self, info):
-        try:
-            free = int(sh("nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i 0").split()[0]) / 1024
-        except Exception:
+        if GPU_MEM_GB(info["cells"]) > self.SHARDS - 1:
             return False
-        return not self.other_users() and free >= GPU_MEM_GB(info["cells"]) + 1
+        jobs = [l for l in sh("squeue -h -o '%i %b'", check=False).splitlines() if "shard" in l or "gpu" in l]
+        return not jobs and not self.other_users()
 
     def submit(self, case, name):
         w = Q / "work" / "ada"; w.mkdir(parents=True, exist_ok=True)
         shutil.copy(case, w / case.name)
-        pool = int(GPU_MEM_GB(inspect(case)["cells"]) + 1)
-        sh(["docker", "run", "-d", "--name", f"cfdq-{name}", "--gpus", "all", "-u", f"{os.getuid()}:{os.getgid()}",
-            "-e", "HOME=/tmp", "-v", f"{w}:/work/q", "-v", f"{RUN_CASE}:/usr/local/bin/run_case:ro", ADA_IMAGE, "run_case", f"/work/q/{case.name}", str(pool)])
-        return f"cfdq-{name}"
+        shutil.copy(RUN_CASE, w / f"{name}.run_case"); os.chmod(w / f"{name}.run_case", 0o755)
+        c = f"cfdq-{name}"
+        script = (f"#!/bin/bash\n#SBATCH -J cfdq-ada-{name}\n#SBATCH --gres=shard:{self.SHARDS}\n#SBATCH -c 4\n"
+                  f"#SBATCH --mem=16G\n#SBATCH -t 12:00:00\n#SBATCH -o {w}/{name}.slurm.log\n"
+                  f"trap 'docker rm -f {c} >/dev/null 2>&1' EXIT; trap 'exit 143' TERM INT\n"
+                  f"docker rm -f {c} >/dev/null 2>&1\n"
+                  f"docker run --rm --name {c} --gpus all -u {os.getuid()}:{os.getgid()} -e HOME=/tmp -v {w}:/work/q "
+                  f"-v {w}/{name}.run_case:/usr/local/bin/run_case:ro {ADA_IMAGE} "
+                  f"run_case /work/q/{case.name} {min(self.SHARDS - 1, int(GPU_MEM_GB(inspect(case)["cells"]) + 1))} & wait $!\n")
+        return sh(["sbatch", "--parsable"], inp=script).strip().split(";")[0]
 
     def alive(self, handle):
-        return sh(["docker", "inspect", "-f", "{{.State.Running}}", handle], check=False).strip() == "true"
-
-    def give_back(self, name, handle):
-        """Another user came to the card: stop the case and return it to the queue."""
-        sh(["docker", "rm", "-f", handle], check=False)
-        w = Q / "work" / "ada"
-        shutil.rmtree(w / name, ignore_errors=True)
-        for f in (w / f"{name}.tar.gz", w / f"{name}_result.tar.gz"):
-            f.unlink(missing_ok=True)
-        for ext in (".tar.gz", ".json"):
-            f = Q / "running" / f"{name}{ext}"
-            if f.exists():
-                f.rename(Q / f.name)
+        if not handle.isdigit():      # a case started by a plain docker run before the Slurm switch
+            return sh(["docker", "inspect", "-f", "{{.State.Running}}", handle], check=False).strip() == "true"
+        return bool(sh(["squeue", "-h", "-j", handle, "-o", "%i"], check=False).strip())
 
     def collect(self, name, handle):
         w = Q / "work" / "ada"
-        logs = sh(["docker", "logs", handle], check=False)
-        (Q / "results" / f"{name}.ada.log").write_text(logs)
-        sh(["docker", "rm", "-f", handle], check=False)
+        if not handle.isdigit():
+            (Q / "results" / f"{name}.ada.log").write_text(sh(["docker", "logs", handle], check=False))
+            sh(["docker", "rm", "-f", handle], check=False)
         r = w / f"{name}_result.tar.gz"
         out = None
         if r.exists():
             out = Q / "results" / r.name; r.rename(out)
+        lg = w / f"{name}.slurm.log"
+        if lg.exists():
+            lg.rename(Q / ("results" if out else "failed") / f"{name}.ada.log")
         shutil.rmtree(w / name, ignore_errors=True)
-        (w / f"{name}.tar.gz").unlink(missing_ok=True)
+        for f in (w / f"{name}.tar.gz", w / f"{name}.run_case"):
+            f.unlink(missing_ok=True)
         return out
 
 
@@ -598,12 +596,6 @@ def cmd_run():
             b = BB.get(s["backend"]) or {"ciai_gpu": CiaiGpu, "ciai_cpu": CiaiCpu, "mbz_ada": MbzAda,
                                          "mbz_cpu": MbzCpu, "fiz": Fiz, "vast": Vast}[s["backend"]](0)
             try:
-                if isinstance(b, MbzAda) and b.alive(s["handle"]):
-                    others = b.other_users()
-                    if others:
-                        b.give_back(name, s["handle"])
-                        log(f"{name}: {', '.join(sorted(others))} on the Ada, case stopped and put back in the queue")
-                        del state[name]; save_state(state); continue
                 if b.alive(s["handle"]):
                     continue
                 res = b.collect(name, s["handle"])
