@@ -233,31 +233,51 @@ class CiaiCpu(CiaiSlurm):
 
 
 class MbzAda(Backend):
+    """The mbz RTX 6000 Ada, through mbz Slurm (user, 2026-12-17: «Через SLURM лучше»).
+    The job asks for gres/shard (1 shard = 1 GB of card memory by agreement) and runs the image with docker.
+    A job waits while others hold the shards (e.g. a jupyter job that takes all 48)."""
     name = "mbz_ada"
 
     def can_take(self, info):
         try:
-            free = int(sh("nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits -i 0").split()[0]) / 1024
+            out = sh("scontrol show node mbz-yulia")
+            tot = int(re.search(r"CfgTRES=.*?gres/shard=(\d+)", out).group(1))
+            m = re.search(r"AllocTRES=.*?gres/shard=(\d+)", out)
+            used = int(m.group(1)) if m else 0
         except Exception:
             return False
-        return free >= GPU_MEM_GB(info["cells"]) + 1
+        if sh("squeue -h -u $USER -n cfdq-ada -t PD -o %i", check=False).strip():
+            return False                              # one waiting Ada job at most
+        return tot - used >= int(GPU_MEM_GB(info["cells"]) + 1)
 
     def submit(self, case, name):
         w = Q / "work" / "ada"; w.mkdir(parents=True, exist_ok=True)
         shutil.copy(case, w / case.name)
         pool = int(GPU_MEM_GB(inspect(case)["cells"]) + 1)
-        sh(["docker", "run", "-d", "--name", f"cfdq-{name}", "--gpus", "all", "-u", f"{os.getuid()}:{os.getgid()}",
-            "-e", "HOME=/tmp", "-v", f"{w}:/work/q", ADA_IMAGE, "run_case", f"/work/q/{case.name}", str(pool)])
-        return f"cfdq-{name}"
+        c = f"cfdq-{name}"
+        script = (f"#!/bin/bash\n#SBATCH -J cfdq-ada\n#SBATCH --gres=shard:{pool}\n#SBATCH -c 4\n#SBATCH --mem=16G\n"
+                  f"#SBATCH -t 12:00:00\n#SBATCH -o {w}/{name}.slurm.log\n"
+                  f"trap 'docker stop -t 20 {c} >/dev/null 2>&1' TERM INT\n"
+                  f"docker rm -f {c} >/dev/null 2>&1\n"
+                  f"docker run --rm --name {c} --gpus all -u {os.getuid()}:{os.getgid()} -e HOME=/tmp "
+                  f"-v {w}:/work/q {ADA_IMAGE} run_case /work/q/{case.name} {pool} &\nwait $!\n")
+        out = sh(["sbatch", "--parsable"], inp=script)
+        return out.strip().split(";")[0]
 
     def alive(self, handle):
-        return sh(["docker", "inspect", "-f", "{{.State.Running}}", handle], check=False).strip() == "true"
+        if not handle.isdigit():                      # a case started before the Slurm switch
+            return sh(["docker", "inspect", "-f", "{{.State.Running}}", handle], check=False).strip() == "true"
+        return bool(sh(["squeue", "-h", "-j", handle, "-o", "%i"], check=False).strip())
 
     def collect(self, name, handle):
         w = Q / "work" / "ada"
-        logs = sh(["docker", "logs", handle], check=False)
-        (Q / "results" / f"{name}.ada.log").write_text(logs)
-        sh(["docker", "rm", "-f", handle], check=False)
+        if not handle.isdigit():
+            (Q / "results" / f"{name}.ada.log").write_text(sh(["docker", "logs", handle], check=False))
+            sh(["docker", "rm", "-f", handle], check=False)
+        else:
+            lg = w / f"{name}.slurm.log"
+            if lg.exists():
+                lg.rename(Q / "results" / f"{name}.ada.log")
         r = w / f"{name}_result.tar.gz"
         out = None
         if r.exists():
