@@ -52,6 +52,7 @@ FIZ_SSH = ["-o", "BatchMode=yes", "-o", "ControlMaster=auto", "-o", "ControlPath
            "-o", "ServerAliveInterval=30"]
 FIZ_MAX_GPU = 4                                  # our GPU jobs on fiz at most, FEM included (user, 2026-12-17)
 FIZ_KEEP_FREE = 1                                # cards left free for the others by cases that do not yield (chains)
+FIZ_FETCH_S = 6 * 3600                           # one background copy of a result from fiz at most
 FIZ_YIELD_S = 180                                # another's job waits this long -> our newest single case yields
 
 # s/it = a + b * Mcells (measured 2026-12-15 with sparse function objects; CPU from fit1_a6)
@@ -95,7 +96,7 @@ def ciai(cmd, inp=None, timeout=300):
     return sh(["ssh"] + sshopts() + [CIAI, cmd], timeout=timeout, inp=inp)
 
 
-def fizsh(cmd, inp=None, timeout=300):
+def fizsh(cmd, inp=None, timeout=90):
     return sh(["ssh"] + FIZ_SSH + ["fiz", cmd], timeout=timeout, inp=inp)
 
 
@@ -147,6 +148,10 @@ def coeffs(result):
         return last[head.index("Cl")], last[head.index("Cd")]
     except Exception:
         return "", ""
+
+
+class FetchPending(Exception):
+    """A result is still being copied in the background; ask again later."""
 
 
 # ---------------------------------------------------------------- backends
@@ -448,13 +453,37 @@ class Fiz(Backend):
         return bool(fizsh(f"squeue -h -j {handle} 2>/dev/null || true").strip())
 
     def collect(self, name, handle):
-        out = None
-        if fizsh(f"test -s {FIZ_DIR}/q/{name}_result.tar.gz && echo yes || true").strip() == "yes":
-            out = Q / "results" / f"{name}_result.tar.gz"
-            with open(str(out) + ".part", "wb") as f:
-                subprocess.run(["ssh"] + FIZ_SSH + ["fiz", f"cat {FIZ_DIR}/q/{name}_result.tar.gz"], stdout=f, check=True,
-                               timeout=3600)
-            os.rename(str(out) + ".part", out)
+        """The fiz link can be very slow (2026-12-17: 5-11 KB/s, a 111 MB result over two hours), so the result
+        comes in a background copy (timeout FIZ_FETCH_S) and the queue goes on meanwhile: FetchPending until done."""
+        res = Q / "results" / f"{name}_result.tar.gz"
+        part = Path(str(res) + ".part")
+        pidf = Q / "work" / f"fiz-{name}.fetch"
+        if pidf.exists():
+            pid = int(pidf.read_text().split()[0])
+            try:
+                os.kill(pid, 0)
+                raise FetchPending()
+            except ProcessLookupError:
+                pidf.unlink()
+        size = fizsh(f"stat -c %s {FIZ_DIR}/q/{name}_result.tar.gz 2>/dev/null || true").strip()
+        if size and part.exists() and part.stat().st_size == int(size):
+            part.rename(res)
+        elif size:
+            Q.joinpath("work").mkdir(exist_ok=True)
+            have = part.stat().st_size if part.exists() and part.stat().st_size < int(size) else 0
+            if not have:
+                part.unlink(missing_ok=True)
+            # resumes an interrupted copy: only the bytes not yet here
+            # its own connection, not the shared ControlMaster: a slow copy must not hold up the queue's commands
+            pr = subprocess.Popen(["bash", "-c", f"timeout {FIZ_FETCH_S} ssh -o BatchMode=yes -o ControlPath=none "
+                                   "-o ServerAliveInterval=30" +
+                                   f" fiz 'tail -c +{have + 1} {FIZ_DIR}/q/{name}_result.tar.gz' >> '{part}'"],
+                                  start_new_session=True, stdin=subprocess.DEVNULL)
+            pidf.write_text(f"{pr.pid} {time.time():.0f}")
+            log(f"{name}: result {int(size) / 1e6:.0f} MB, copying from fiz in the background"
+                + (f" from {have / 1e6:.0f} MB on" if have else ""))
+            raise FetchPending()
+        out = res if res.exists() else None
         (Q / "results" / f"{name}.fiz.log").write_text(fizsh(f"cat {FIZ_DIR}/q/{name}.log 2>/dev/null || true"))
         fizsh(f"rm -rf {FIZ_DIR}/q/{name} {FIZ_DIR}/q/{name}.tar.gz {FIZ_DIR}/q/{name}_result.tar.gz "
               f"{FIZ_DIR}/q/{name}.log {FIZ_DIR}/q/{name}.sbatch")
@@ -694,6 +723,8 @@ def cmd_run():
                 if b.alive(s["handle"]):
                     continue
                 res = b.collect(name, s["handle"])
+            except FetchPending:
+                continue
             except Exception as e:
                 log(f"{name}: collect on {s['backend']} failed, will retry: {e}"); continue
             finish_case(name, s, B, res)
