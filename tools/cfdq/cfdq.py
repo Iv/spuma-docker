@@ -243,8 +243,10 @@ class CiaiCpu(CiaiSlurm):
 class MbzAda(Backend):
     """The mbz RTX 6000 Ada through mbz Slurm, one CFD case at a time with 12 GB of the card (gres/shard:12; user,
     2026-12-17: «Илья освободил видеокарту. Можно ставить задачки через SLURM, лучше по одной. Просить 12 Гб памяти»).
-    A case is sent only while no other job holds shards and no other process computes on the card: two runs on
-    one card slow each other several times over."""
+    Others keep their shards (Ilya's jupyter holds most of them; he left us 12 GB): a case is sent when 12 shards
+    are free and no other process computes on the card (two runs on one card slow each other several times over).
+    When another user starts computing on the card, our case yields: cancelled and put back in the queue
+    (user, 2026-12-17: «Если начнет активно считать, правильно все еще уступать»)."""
     name = "mbz_ada"
     SHARDS = 12
 
@@ -267,8 +269,40 @@ class MbzAda(Backend):
     def can_take(self, info):
         if GPU_MEM_GB(info["cells"]) > self.SHARDS - 1:
             return False
-        jobs = [l for l in sh("squeue -h -o '%i %b'", check=False).splitlines() if "shard" in l or "gpu" in l]
-        return not jobs and not self.other_users()
+        try:
+            out = sh("scontrol show node mbz-yulia")
+            tot = int(re.search(r"CfgTRES=.*?gres/shard=(\d+)", out).group(1))
+            m = re.search(r"AllocTRES=.*?gres/shard=(\d+)", out)
+            free = tot - (int(m.group(1)) if m else 0)
+        except Exception:
+            return False
+        return free >= self.SHARDS and not self.other_users() and not self.waiting_for_card()
+
+    @staticmethod
+    def waiting_for_card():
+        """Jobs other than ours that wait in Slurm for the card (shards), e.g. a FEM: the Ada is worth far more
+        to FEM (user, 2026-12-17: «FEM … на ADA в 20 раз быстрее чем на CPU. CFD тоже быстрее, но всего в 5 раз»)."""
+        rows = sh("squeue -h -t PD -o '%j %b'", check=False).splitlines()
+        return [r.split()[0] for r in rows if len(r.split()) > 1 and ("shard" in r or "gpu" in r)
+                and not r.startswith("cfdq-")]
+
+    def give_back(self, name, handle):
+        """Another user computes on the card: cancel our job and return the case to the queue."""
+        if handle.isdigit():
+            sh(["scancel", handle], check=False)
+            for _ in range(30):
+                if not self.alive(handle):
+                    break
+                time.sleep(2)
+        sh(["docker", "rm", "-f", f"cfdq-{name}"], check=False)
+        w = Q / "work" / "ada"
+        shutil.rmtree(w / name, ignore_errors=True)
+        for f in (w / f"{name}.tar.gz", w / f"{name}_result.tar.gz", w / f"{name}.run_case", w / f"{name}.slurm.log"):
+            f.unlink(missing_ok=True)
+        for ext in (".tar.gz", ".json"):
+            f = Q / "running" / f"{name}{ext}"
+            if f.exists():
+                f.rename(Q / f.name)
 
     def submit(self, case, name):
         w = Q / "work" / "ada"; w.mkdir(parents=True, exist_ok=True)
@@ -596,6 +630,13 @@ def cmd_run():
             b = BB.get(s["backend"]) or {"ciai_gpu": CiaiGpu, "ciai_cpu": CiaiCpu, "mbz_ada": MbzAda,
                                          "mbz_cpu": MbzCpu, "fiz": Fiz, "vast": Vast}[s["backend"]](0)
             try:
+                if isinstance(b, MbzAda) and b.alive(s["handle"]):
+                    others = {u for u in b.other_users() if "'s " not in u}     # other users only, not our own runs
+                    others |= {f"waiting job {j}" for j in b.waiting_for_card()}  # e.g. a FEM: it gains more there
+                    if others:
+                        b.give_back(name, s["handle"])
+                        log(f"{name}: {', '.join(sorted(others))} needs the Ada, case cancelled and put back in the queue")
+                        del state[name]; save_state(state); continue
                 if b.alive(s["handle"]):
                     continue
                 res = b.collect(name, s["handle"])
