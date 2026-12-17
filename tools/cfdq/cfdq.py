@@ -209,7 +209,7 @@ class CiaiSlurm(Backend):
                 scp(f"{CIAI}:{CIAI_DIR}/jobs/{name}.log", str(Q / "failed" / f"{name}.slurm.log"))
             except Exception:
                 pass
-        ciai(f"cd {CIAI_DIR}/jobs && rm -rf {name} {name}.tar.gz {name}_result.tar.gz {name}.sbatch {name}.log {name}.run_case_cpu.sh")
+        ciai(f"cd {CIAI_DIR}/jobs && rm -rf {name} {name}.tar.gz {name}_result.tar.gz {name}.sbatch {name}.log {name}.run_case_cpu.sh {name}.run_case.sh")
         return res if ok else None
 
 
@@ -217,8 +217,11 @@ class CiaiGpu(CiaiSlurm):
     name, partition, qos = "ciai_gpu", "cscc-gpu-p", "cscc-gpu-qos"
 
     def script(self, name):
-        return self.job(name, f"srun --container-image={CIAI_GPU_IMAGE} "
-                              f"--container-mounts={CIAI_DIR}/jobs:/work/q,{CIAI_DIR}/run_case.sh:/usr/local/bin/run_case:ro "
+        # bash reads a script as it goes: a job runs its own copy, so a new run_case.sh cannot break it
+        # (2026-12-17: a chain died at packing with «Stale file handle» after the shared file was replaced)
+        return self.job(name, f"cp {CIAI_DIR}/run_case.sh {CIAI_DIR}/jobs/{name}.run_case.sh\n"
+                              f"srun --container-image={CIAI_GPU_IMAGE} "
+                              f"--container-mounts={CIAI_DIR}/jobs:/work/q,{CIAI_DIR}/jobs/{name}.run_case.sh:/usr/local/bin/run_case:ro "
                               f"--no-container-mount-home run_case /work/q/{name}.tar.gz {a.ciai_pool}",
                         "#SBATCH --gres=gpu:1\n#SBATCH -c 8\n#SBATCH --mem=32G")
 
@@ -536,21 +539,32 @@ def finish_case(name, s, B, res):
 
 
 def sync_run_case(B):
-    """Put this repository's run_case on the clusters (see RUN_CASE)."""
+    """Put this repository's run_case on the clusters (see RUN_CASE), only when it changed. ciai jobs run a copy
+    of it; on fiz the file in rootfs is used by running jobs, so it is replaced only while no cfdq job runs there."""
+    import hashlib
+    want = hashlib.md5(RUN_CASE.read_bytes()).hexdigest()
     names = {b.name for b in B}
-    if names & {"ciai_gpu"}:
+    done = []
+    if "ciai_gpu" in names:
         try:
-            ciai(f"cat > {CIAI_DIR}/run_case.sh.part && chmod 755 {CIAI_DIR}/run_case.sh.part && "
-                 f"mv {CIAI_DIR}/run_case.sh.part {CIAI_DIR}/run_case.sh", inp=RUN_CASE.read_text())
+            if ciai(f"md5sum {CIAI_DIR}/run_case.sh 2>/dev/null || true").split()[:1] != [want]:
+                ciai(f"cat > {CIAI_DIR}/run_case.sh.part && chmod 755 {CIAI_DIR}/run_case.sh.part && "
+                     f"mv {CIAI_DIR}/run_case.sh.part {CIAI_DIR}/run_case.sh", inp=RUN_CASE.read_text())
+                done.append("ciai")
         except Exception as e:
             sys.exit(f"cannot put run_case on ciai: {e}")
     if "fiz" in names:
+        f = f"{FIZ_DIR}/rootfs/usr/local/bin/run_case"
         try:
-            fizsh(f"cat > {FIZ_DIR}/rootfs/usr/local/bin/run_case.part && chmod 755 {FIZ_DIR}/rootfs/usr/local/bin/run_case.part && "
-                  f"mv {FIZ_DIR}/rootfs/usr/local/bin/run_case.part {FIZ_DIR}/rootfs/usr/local/bin/run_case", inp=RUN_CASE.read_text())
+            if fizsh(f"md5sum {f}").split()[:1] != [want]:
+                if any(j.startswith("cfdq-") for j in fizsh("squeue -h -u lab2 -o %j").split()):
+                    log("fiz: run_case differs but cfdq jobs run there; left the old one until the next start")
+                else:
+                    fizsh(f"cat > {f}.part && chmod 755 {f}.part && mv {f}.part {f}", inp=RUN_CASE.read_text())
+                    done.append("fiz")
         except Exception as e:
             sys.exit(f"cannot put run_case on fiz: {e}")
-    log(f"run_case {RUN_CASE} put on {', '.join(sorted(names & {'ciai_gpu', 'fiz'})) or 'no cluster'}; Ada mounts it")
+    log(f"run_case {want[:12]}: {'put on ' + ', '.join(done) if done else 'clusters up to date'}; Ada mounts it")
 
 
 def cmd_run():
