@@ -164,7 +164,10 @@ while True:
                     nxt = go_on(name, sp)
                 except Exception as e:
                     log(f"{name}: converge check failed ({e}), stop"); nxt = False
-            os.replace(f"{Q}/running/{name}.json", f"{Q}/done/{name}.json" if not nxt else f"{Q}/done/{name}.part{sp.get('part', 0)}.json")
+            if nxt:     # the spec stays in running/ while the next chunk waits in the queue: a watcher that looks at running/ sees no gap
+                shutil.copy(f"{Q}/running/{name}.json", f"{Q}/done/{name}.part{sp.get('part', 0)}.json")
+            else:
+                os.replace(f"{Q}/running/{name}.json", f"{Q}/done/{name}.json")
             del state[name]; save(); continue
         if time.time() - s["start"] < 90 or alive(s):
             s.pop("gone", None); continue
