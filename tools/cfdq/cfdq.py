@@ -735,8 +735,16 @@ def cmd_run():
                             ciai(f"scontrol release {r[0]}")
                             log(f"{n_}: job {r[0]} held after a failed launch, released ({k + 1}/3)")
                         else:
-                            BB[state[n_]["backend"]].give_back(n_, r[0])
-                            log(f"{n_}: job {r[0]} held after a failed launch three times, cancelled and put back in the queue")
+                            b_ = state[n_]["backend"]
+                            BB[b_].give_back(n_, r[0])
+                            try:      # ciai failed to launch it: the next try goes elsewhere instead of failing the same way
+                                mj = Q / f"{n_}.json"; m_ = json.loads(mj.read_text()) if mj.exists() else {}
+                                if b_ not in m_.setdefault("avoid", []):
+                                    m_["avoid"].append(b_)
+                                mj.write_text(json.dumps(m_))
+                            except Exception as e:
+                                log(f"{n_}: could not mark {b_} to avoid ({e})")
+                            log(f"{n_}: job {r[0]} held after a failed launch three times, cancelled and put back in the queue, {b_} avoided for it")
                             del state[n_]; save_state(state)
                 rows = [r for r in rows if not (len(r) > 3 and r[1] in ("PENDING", "REQUEUE_HOLD") and "launch" in r[3].lower()
                                                 and "held" in r[3].lower() and r[0] not in ours)]
