@@ -65,4 +65,5 @@ Correct the table (`SPEED` in cfdq.py) as new measurements come in.
 
 - **One case per GPU.** Two cases on one card were 20 % (4090) to 2.5× (Ada) slower in total than one at a time.
 - **CUDA version.** The CUDA 12.9 and 12.8 images run equally fast (Ada: 628 s vs 630 s on the same case). The 12.8 image runs on drivers ≥ 570.
+- **Held jobs on ciai.** Slurm holds a job whose launch failed on a node («launch failed requeued held») and never starts it again by itself: on 2026-12-17 an A100 case sat 11 h that way while cfdq thought it was running. cfdq now sees such a job of its own, runs `scontrol release` (up to 3 times), and then cancels it and puts the case back in the queue. Held jobs of other sessions (FEM) are left alone and do not count as running.
 - **No `sacct` on ciai.** GPU time is taken from squeue, from the first time a job is seen RUNNING.

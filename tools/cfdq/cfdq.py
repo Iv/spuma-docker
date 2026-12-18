@@ -203,6 +203,15 @@ class CiaiSlurm(Backend):
     def alive(self, handle):
         return handle in LIVE_CIAI
 
+    def give_back(self, name, handle):
+        """The job is stuck (held after a failed launch, again and again): cancel it, clean up, return the case."""
+        ciai(f"scancel {handle}; rm -rf {CIAI_DIR}/jobs/{name} {CIAI_DIR}/jobs/{name}.tar.gz {CIAI_DIR}/jobs/{name}.sbatch "
+             f"{CIAI_DIR}/jobs/{name}.run_case.sh {CIAI_DIR}/jobs/{name}.log {CIAI_DIR}/jobs/{name}_result.tar.gz")
+        for ext in (".tar.gz", ".json"):
+            f = Q / "running" / f"{name}{ext}"
+            if f.exists():
+                f.rename(Q / f.name)
+
     def collect(self, name, handle):
         res = Q / "results" / f"{name}_result.tar.gz"
         ok = True
@@ -519,6 +528,7 @@ class Vast(Backend):
 
 
 LIVE_CIAI = set()
+HELD_RELEASES = {}      # ciai job id -> how many times we released it after a failed launch
 CIAI_OTHER = {}      # partition -> jobs of this user on ciai that cfdq did not submit (e.g. hpcq)
 RUNSEEN = {}
 
@@ -694,9 +704,25 @@ def cmd_run():
     while True:
         if any(isinstance(b, CiaiSlurm) for b in B) or any(s["backend"].startswith("ciai") for s in state.values()):
             try:
-                rows = [l.split() for l in ciai("squeue -h -u $USER -o '%i %T %P %r'").splitlines() if l.strip()]
+                rows = [l.split("|") for l in ciai("squeue -h -u $USER -o '%i|%T|%P|%r'").splitlines() if l.strip()]
                 # a job its owner holds (scontrol hold: JobHeldUser) does not take a slot
                 rows = [r for r in rows if not (len(r) > 3 and r[1] == "PENDING" and r[3].startswith("JobHeld"))]
+                # Slurm holds a job whose launch failed on a node («launch failed requeued held») and nobody releases
+                # it: 2026-12-17 an A100 case sat 11 h that way. Ours: release it (up to 3 times), then give the case back.
+                ours = {s_["handle"]: n_ for n_, s_ in state.items() if s_["backend"].startswith("ciai")}
+                for r in rows:
+                    if len(r) > 3 and r[1] == "PENDING" and "launch" in r[3].lower() and "held" in r[3].lower() and r[0] in ours:
+                        n_ = ours[r[0]]; k = HELD_RELEASES.get(r[0], 0)
+                        if k < 3:
+                            HELD_RELEASES[r[0]] = k + 1
+                            ciai(f"scontrol release {r[0]}")
+                            log(f"{n_}: job {r[0]} held after a failed launch, released ({k + 1}/3)")
+                        else:
+                            BB[state[n_]["backend"]].give_back(n_, r[0])
+                            log(f"{n_}: job {r[0]} held after a failed launch three times, cancelled and put back in the queue")
+                            del state[n_]; save_state(state)
+                rows = [r for r in rows if not (len(r) > 3 and r[1] == "PENDING" and "launch" in r[3].lower()
+                                                and "held" in r[3].lower() and r[0] not in ours)]
                 LIVE_CIAI.clear(); LIVE_CIAI.update(r[0] for r in rows)
                 mine = {s["handle"] for s in state.values()}
                 CIAI_OTHER.clear()
