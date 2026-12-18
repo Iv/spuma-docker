@@ -726,8 +726,10 @@ def cmd_run():
                 # it: 2026-12-17 an A100 case sat 11 h that way. Ours: release it (up to 3 times), then give the case back.
                 ours = {s_["handle"]: n_ for n_, s_ in state.items() if s_["backend"].startswith("ciai")}
                 for r in rows:
-                    if len(r) > 3 and r[1] == "PENDING" and "launch" in r[3].lower() and "held" in r[3].lower() and r[0] in ours:
+                    if len(r) > 3 and r[1] in ("PENDING", "REQUEUE_HOLD") and "launch" in r[3].lower() and "held" in r[3].lower() and r[0] in ours:
                         n_ = ours[r[0]]; k = HELD_RELEASES.get(r[0], 0)
+                        if "limit exceeded" in r[3].lower():     # state REQUEUE_HOLD: Slurm gave up, a release never starts it
+                            k = 3
                         if k < 3:
                             HELD_RELEASES[r[0]] = k + 1
                             ciai(f"scontrol release {r[0]}")
@@ -736,7 +738,7 @@ def cmd_run():
                             BB[state[n_]["backend"]].give_back(n_, r[0])
                             log(f"{n_}: job {r[0]} held after a failed launch three times, cancelled and put back in the queue")
                             del state[n_]; save_state(state)
-                rows = [r for r in rows if not (len(r) > 3 and r[1] == "PENDING" and "launch" in r[3].lower()
+                rows = [r for r in rows if not (len(r) > 3 and r[1] in ("PENDING", "REQUEUE_HOLD") and "launch" in r[3].lower()
                                                 and "held" in r[3].lower() and r[0] not in ours)]
                 LIVE_CIAI.clear(); LIVE_CIAI.update(r[0] for r in rows)
                 mine = {s["handle"] for s in state.values()}
