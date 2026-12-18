@@ -16,6 +16,8 @@ alive = bool(sh('pgrep -f "^python3 -I spuma-docker/tools/cfdq/cfdq.py run cfdq"
 wait = len(glob.glob(Q + "/*.tar.gz")); run = len(glob.glob(Q + "/running/*.tar.gz"))
 if not alive and (wait or run):
     act.append("restart_cfdq")
+if not sh('pgrep -f "^python3 -I spuma-docker/tools/femq/femq.py"').strip():
+    act.append("restart_femq")
 try:
     st = json.load(open(Q + "/state.json"))
 except Exception:

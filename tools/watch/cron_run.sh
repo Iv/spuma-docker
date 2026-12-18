@@ -9,6 +9,7 @@ echo "$R" > $W/last_check.json
 for a in $(python3 -I -c 'import json,sys; [print(x.replace(" ", ":")) for x in json.loads(sys.argv[1])["actions"]]' "$R"); do
   case $a in
     restart_cfdq) $W/restart_cfdq.sh >/dev/null; $W/note.sh info "cfdq was down with cases waiting: restarted" ;;
+    restart_femq) $W/restart_femq.sh >/dev/null; $W/note.sh info "femq was down: restarted" ;;
     release:*) $W/release.sh "${a#release:}" >/dev/null; $W/note.sh info "released held ciai job ${a#release:}" ;;
   esac
 done

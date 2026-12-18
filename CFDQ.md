@@ -67,3 +67,16 @@ Correct the table (`SPEED` in cfdq.py) as new measurements come in.
 - **CUDA version.** The CUDA 12.9 and 12.8 images run equally fast (Ada: 628 s vs 630 s on the same case). The 12.8 image runs on drivers ≥ 570.
 - **Held jobs on ciai.** Slurm holds a job whose launch failed on a node («launch failed requeued held») and never starts it again by itself: on 2026-12-17 an A100 case sat 11 h that way while cfdq thought it was running. cfdq now sees such a job of its own, runs `scontrol release` (up to 3 times), and then cancels it and puts the case back in the queue. Held jobs of other sessions (FEM) are left alone and do not count as running.
 - **No `sacct` on ciai.** GPU time is taken from squeue, from the first time a job is seen RUNNING.
+
+## femq: FEM runs in a queue too (2026-12-18)
+
+`tools/femq/femq.py` (running on mbz, dir `/scratch/users/iv/gpu/femq/`) queues FEM runs (membrane_dr on a GPU) like cfdq does CFD. Drop a spec, `.part` then `mv`:
+
+```json
+{"model": "basic3_b30f_kA", "tag": "wr20", "priority": 1, "prefer": ["ada", "ciai", "fiz"],
+ "args": ["--iters", "1500000", "--log-every", "25000", "--tol-n", "0.001", "--method", "fire", "--dt-max", "0.5",
+          "--kc", "0.20", "--rod-factor", "1.0", "--rod-tip", "0.05", "0.5", "--rod-taper", "0.05",
+          "--Et", "40000", "--Gt", "1600", "--Gt-rib", "5000", "--start", "build/fem/basic3_b30f_kA/start.npz"]}
+```
+
+`model` is a folder under `~/asa/python/wings/build/fem` (model.npz, loads.npz, ...), `args` are the membrane_dr options without `--engine` and `--tag`. The result lands where it always does: `build/fem/<model>/dr_<tag>/result.npz`, log `fire_<tag>.log`. femq takes the first free backend: **ada** (Slurm gres/shard:12, only when 12 shards are free and nobody waits for the card), **ciai** (A100 through hpc_fem.py, fewer than 2 jobs of ours there), **fiz** (RTX 3090 through fiz_direct.py, fewer than 3 jobs of ours and one card of five free). A run that ends without a result is started again twice, then the spec goes to `failed/` and a line to `watch/ALERTS.txt`. Done specs are in `done/`, the log in `femq.log`. The cron watcher keeps femq alive. Quick one-off runs by hand through Slurm stay fine («Оперативные подгоны все равно будем делать так»).
