@@ -12,7 +12,7 @@ def sh(c, t=45):
 
 
 now = time.time(); act, an = [], []
-alive = bool(sh('pgrep -f "cfdq.py run cfdq"').strip())
+alive = bool(sh('pgrep -f "^python3 -I spuma-docker/tools/cfdq/cfdq.py run cfdq"').strip())
 wait = len(glob.glob(Q + "/*.tar.gz")); run = len(glob.glob(Q + "/running/*.tar.gz"))
 if not alive and (wait or run):
     act.append("restart_cfdq")
@@ -41,7 +41,7 @@ for l in out.splitlines():
 du = shutil.disk_usage("/")
 if du.used / du.total > 0.9:
     an.append("disk / above 90 %")
-if not sh('pgrep -f "aero_sweep.py build/aero/tayran8_brk2"').strip() and not os.path.exists(W + "/brk2_done"):
+if not sh('pgrep -f "^[^ ]*python -u scripts/tayran8/aero_sweep.py build/aero/tayran8_brk2"').strip() and not os.path.exists(W + "/brk2_done"):
     an.append("brk2 driver is not running (touch watch/brk2_done once the sweep is finished)")
 json.dump({"failed": nf}, open(W + "/last.json", "w"))
 print(json.dumps({"actions": act, "anomalies": an}))

@@ -2,7 +2,7 @@
 # read-only snapshot of the CFD/FEM queues, for the cfdq watcher
 cd /scratch/users/iv/gpu; Q=cfdq
 echo "now $(date "+%F %H:%M")"
-echo "--- cfdq process: $(pgrep -f "cfdq.py run cfdq" | head -1 || true)  (empty = NOT running)"
+echo "--- cfdq process: $(pgrep -f "^python3 -I spuma-docker/tools/cfdq/cfdq.py run cfdq" | head -1 || true)  (empty = NOT running)"
 echo "--- cfdq.log tail"; tail -12 $Q/cfdq.log | cut -c1-200
 echo "--- waiting: $(ls $Q/*.tar.gz 2>/dev/null | wc -l)  running: $(ls $Q/running/*.tar.gz 2>/dev/null | wc -l)  failed: $(ls $Q/failed 2>/dev/null | wc -l)"
 ls -t $Q/failed 2>/dev/null | head -3
