@@ -779,7 +779,14 @@ def cmd_run():
             if b is None or busy[b.name] >= b.slots:
                 continue
             if not b.can_take(info):
-                continue
+                # the best backend is blocked from outside (someone else on the card, no shards, a limit): do not wait for it,
+                # take the fastest other free GPU now (user 2026-12-18: «если задача уперлась, … перекидывать на другую свободную видеокарту»)
+                alt = sorted((x for x in B if x is not b and x.gpu and not x.paid and eligible(x, case) and busy[x.name] < x.slots
+                              and x.can_take(info)), key=lambda x: x.runtime_h(info))
+                if not alt:
+                    continue
+                log(f"{case.name[:-len('.tar.gz')]}: {b.name} is not available now, goes to {alt[0].name} instead")
+                b = alt[0]; fin = now + b.runtime_h(info) * 3600
             if fin - b.runtime_h(info) * 3600 > now + 60:      # its best slot is not free yet: wait for it
                 continue
             name = case.name[:-len(".tar.gz")]
