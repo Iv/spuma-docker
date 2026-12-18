@@ -281,6 +281,21 @@ class MbzAda(Backend):
                 us.add(u[0] if u[0] != me else f"{me}'s {u[1] if len(u) > 1 else p}")
         return us
 
+    @staticmethod
+    def active_others():
+        """Other users who really compute on the card now: a process with SM load. An idle Jupyter kernel (Ilya's, 20 h old)
+        holds memory but not the card, and its memory is already counted in the Slurm shards (2026-12-18: such a kernel
+        kept cfdq from ever starting a case on the Ada; user: «Если начнет активно считать, правильно все еще уступать»)."""
+        me = os.environ.get("USER") or str(os.getuid()); us = set()
+        for l in sh("nvidia-smi pmon -c 1 -s u", check=False).splitlines():
+            f = l.split()
+            if len(f) < 4 or l.startswith("#") or not f[3].isdigit() or int(f[3]) < 5:
+                continue
+            u = sh(["ps", "-o", "user=", "-p", f[1]], check=False).strip()
+            if u and u != me and not u.startswith(me[:7]):
+                us.add(u)
+        return us
+
     def can_take(self, info):
         if GPU_MEM_GB(info["cells"]) > self.SHARDS - 1:
             return False
@@ -291,7 +306,7 @@ class MbzAda(Backend):
             free = tot - (int(m.group(1)) if m else 0)
         except Exception:
             return False
-        return free >= self.SHARDS and not self.other_users() and not self.waiting_for_card()
+        return free >= self.SHARDS and not self.active_others() and not self.waiting_for_card()
 
     @staticmethod
     def waiting_for_card():
@@ -740,7 +755,7 @@ def cmd_run():
                                          "mbz_cpu": MbzCpu, "fiz": Fiz, "vast": Vast}[s["backend"]](0)
             try:
                 if isinstance(b, MbzAda) and b.alive(s["handle"]):
-                    others = {u for u in b.other_users() if "'s " not in u}     # other users only, not our own runs
+                    others = set(b.active_others())      # other users that compute now; an idle kernel holding memory is no reason
                     others |= {f"waiting job {j}" for j in b.waiting_for_card()}  # e.g. a FEM: it gains more there
                     if others:
                         b.give_back(name, s["handle"])
