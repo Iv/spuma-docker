@@ -80,3 +80,11 @@ Correct the table (`SPEED` in cfdq.py) as new measurements come in.
 ```
 
 `model` is a folder under `~/asa/python/wings/build/fem` (model.npz, loads.npz, ...), `args` are the membrane_dr options without `--engine` and `--tag`. The result lands where it always does: `build/fem/<model>/dr_<tag>/result.npz`, log `fire_<tag>.log`. femq takes the first free backend: **ada** (Slurm gres/shard:12, only when 12 shards are free and nobody waits for the card), **ciai** (A100 through hpc_fem.py, fewer than 2 jobs of ours there), **fiz** (RTX 3090 through fiz_direct.py, fewer than 3 jobs of ours and one card of five free). A run that ends without a result is started again twice, then the spec goes to `failed/` and a line to `watch/ALERTS.txt`. Done specs are in `done/`, the log in `femq.log`. The cron watcher keeps femq alive. Quick one-off runs by hand through Slurm stay fine («Оперативные подгоны все равно будем делать так»).
+
+### femq: a run that must go on until the shape stops moving ("converge")
+
+A start from the design shape needs 10-20 M iterations, not a fixed 6 M (user 2026-12-18: «считать до остановки формы»). Add
+`"converge": {"growth_mm_per_M": 0.3, "cap_iters": 25000000}` to the spec: when a chunk (`--iters`) is done, femq reads `max move` from
+`fire_<tag>.log`; if it grew by more than 0.3 mm over the last 1 M iterations (and the cap is not reached) it queues the next chunk from
+the own result (`dr_<tag>/result.npz` → tag `<tag>c1`, `c2`, ...; launchers resume by tag, so a chunk needs a new tag) and copies every
+chunk result to `dr_<final tag>/result.npz`. Each chunk's max move and growth go to `femq.log`; old logs stay as `fire_<tag>*.log`.

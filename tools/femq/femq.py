@@ -7,7 +7,11 @@ A FEM job is a spec file  <femq dir>/NAME.json  (write it as .part, then mv):
    "tag": "wr20",                        # result: build/fem/<model>/dr_<tag>/result.npz, log fire_<tag>.log
    "args": ["--iters", "1500000", ...],  # membrane_dr options WITHOUT --engine and --tag
    "prefer": ["ada", "ciai", "fiz"],     # optional: backends in order
-   "priority": 1}                        # optional: higher first
+   "priority": 1,                        # optional: higher first
+   "converge": {"growth_mm_per_M": 0.3, "cap_iters": 25000000}}   # optional: go on in chunks of "--iters" from the own result
+                                        # while max move still grows by more than 0.3 mm over the last 1 M iterations (cap 25 M);
+                                        # each chunk reports its max move in femq.log (user 2026-12-18: starts from the design
+                                        # shape need 10-20 M, not a fixed 6 M); the final result is dr_<tag>/result.npz
 femq starts it on the first free backend and watches it:
   ada  the mbz RTX 6000 Ada through Slurm (gres/shard:12, as cfdq's CFD; Ilya's Jupyter holds shards too), only when 12 shards are
        free and no other job waits for the card (FEM first: cfdq's CFD yields)
@@ -113,6 +117,39 @@ def result_of(sp):
     return f"{W}/build/fem/{sp['model']}/dr_{sp['tag']}/result.npz"
 
 
+def moves(sp):
+    rows = []
+    try:
+        for l in open(f"{W}/build/fem/{sp['model']}/fire_{sp['tag']}.log"):
+            m = re.match(r"\s+iter\s+(\d+):.*max move ([\d.]+) mm", l)
+            if m:
+                rows.append((int(m.group(1)), float(m.group(2))))
+    except OSError:
+        pass
+    return rows
+
+
+def go_on(name, sp):
+    """a chunk of a "converge" job is done: queue the next chunk (own result as start) while max move still grows; True if queued"""
+    c = sp["converge"]; rows = moves(sp); a = sp["args"]
+    chunk = int(a[a.index("--iters") + 1]); done = sp.get("done_iters", 0) + chunk
+    final = sp.get("final_tag", sp["tag"]); d = f"{W}/build/fem/{sp['model']}"
+    if sp["tag"] != final:      # the final name always holds the latest result
+        os.makedirs(f"{d}/dr_{final}", exist_ok=True); shutil.copy(result_of(sp), f"{d}/dr_{final}/result.npz")
+    base = [m for i, m in rows if rows and i <= rows[-1][0] - 1000000]
+    if not rows or not base:
+        log(f"{name}: {done / 1e6:g} M iterations, no max move history in the log, stop"); return False
+    growth = rows[-1][1] - base[-1]
+    log(f"{name}: {done / 1e6:g} M iterations, max move {rows[-1][1]:g} mm, growth {growth:+.2f} mm over the last 1 M")
+    if growth <= c.get("growth_mm_per_M", 0.3) or done + chunk > c.get("cap_iters", 25000000):
+        log(f"{name}: {'max move stopped growing' if growth <= c.get('growth_mm_per_M', 0.3) else 'cap reached'} at {done / 1e6:g} M"); return False
+    k = sp.get("part", 0) + 1; tag = f"{final}c{k}"
+    args = list(a); i = args.index("--start"); args[i + 1] = f"build/fem/{sp['model']}/dr_{sp['tag']}/result.npz"
+    sp2 = dict(sp, tag=tag, final_tag=final, part=k, done_iters=done, args=args)
+    json.dump(sp2, open(f"{Q}/{name}.json.part", "w")); os.replace(f"{Q}/{name}.json.part", f"{Q}/{name}.json")
+    log(f"{name}: queued the next {chunk / 1e6:g} M chunk (tag {tag}) from its own result"); return True
+
+
 state = json.load(open(Q + "/state.json")) if os.path.exists(Q + "/state.json") else {}
 save = lambda: json.dump(state, open(Q + "/state.json", "w"), indent=1)
 log(f"start; {len(state)} running")
@@ -121,7 +158,14 @@ while True:
         sp = s["spec"]; r = result_of(sp)
         if os.path.exists(r) and os.path.getmtime(r) > s["start"]:
             log(f"{name}: done on {s['backend']} in {(time.time() - s['start']) / 60:.0f} min")
-            os.replace(f"{Q}/running/{name}.json", f"{Q}/done/{name}.json"); del state[name]; save(); continue
+            nxt = False
+            if sp.get("converge"):
+                try:
+                    nxt = go_on(name, sp)
+                except Exception as e:
+                    log(f"{name}: converge check failed ({e}), stop"); nxt = False
+            os.replace(f"{Q}/running/{name}.json", f"{Q}/done/{name}.json" if not nxt else f"{Q}/done/{name}.part{sp.get('part', 0)}.json")
+            del state[name]; save(); continue
         if time.time() - s["start"] < 90 or alive(s):
             s.pop("gone", None); continue
         if time.time() - s.setdefault("gone", time.time()) < 150:     # the result may land a moment after the process ends
