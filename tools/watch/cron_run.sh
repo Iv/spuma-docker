@@ -2,6 +2,8 @@
 # every 5 min from cron. Tokens only when something NEW is wrong: the routine repairs (restart cfdq, release a held ciai job)
 # are plain bash; claude -p is called once per new anomaly set, with the snapshot, and acts within the helper scripts only.
 export PATH=$HOME/.local/bin:/usr/bin:/bin
+# subscription token (claude setup-token), if the user put one there; without it the stored login is used
+[ -r $HOME/.config/claude_oauth_token ] && export CLAUDE_CODE_OAUTH_TOKEN=$(cat $HOME/.config/claude_oauth_token)
 W=/scratch/users/iv/gpu/watch; cd /scratch/users/iv/gpu
 exec 9>$W/.lock; flock -n 9 || exit 0
 R=$(python3 -I $W/check.py)
